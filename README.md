@@ -64,6 +64,10 @@ calls things, what it is allowed to do to them, and how an agent sees them.
   flagged seen or unread. Seen is the **agency's, not each agent's**, held as a
   watermark on the entry **id** and never on a timestamp, and moved only by an
   explicit acknowledge — never by reading.
+- **The trail records who initiated the work.** Five actors — `Agent`, `Traveller`,
+  `Admin`, `Task` and `System` — where anything an agw-tasks automation does is a
+  `Task` entry (labelled `AGW Tasks`, naming the task, carrying no actor id) and
+  `System` (`AGW System`) is the platform's own act alone.
 - **Two kinds of option**: a held **order option**, or an **offer option** stored as
   a replay record and reshopped each time it is shown. The traveller decides
   (approve, reject, comment); the **proposals robot** books, issues and releases.
