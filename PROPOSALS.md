@@ -150,8 +150,9 @@ arrived by phone, email or chat rather than through the traveller app.
 
 **`Confirmed`** — the only status meaning the trip is agreed. Reached in two ways that
 record the same fact: the approved option's order reaching `Issued` — the ticket is what
-fulfils the request, so the proposal follows it, on the trail against `System` naming the
-order — or an agent confirming by hand, for an order ticketed outside the platform. See
+fulfils the request, so the proposal follows it, on the trail against **the actor who
+approved the option**, naming the order — or an agent confirming by hand, for an order
+ticketed outside the platform. See
 [Confirmed follows the ticket](#confirmed-follows-the-ticket). It is never reached from
 any other order status, and never while nothing is `Approved`.
 
@@ -181,7 +182,7 @@ stateDiagram-v2
     Pending --> Pending: proposalOptionOffer / proposalOptionWithdraw / proposalOptionReject
     Pending --> Sent:    proposalSend (RESEND - only while nothing is Approved)
 
-    Pending --> Confirmed: approved option's order reaches Issued (System)
+    Pending --> Confirmed: approved option's order reaches Issued (trail names the approver)
     Pending --> Confirmed: proposalConfirm (agent, by hand)
 
     New     --> Cancelled: proposalCancel (traveller OR agency)
@@ -252,7 +253,7 @@ with `409 Conflict`.
 | `Pending` | `Pending` | `proposalOptionOffer` / `proposalOptionWithdraw` | Agent | `OptionOffered` / `OptionWithdrawn` |
 | `Pending` | `Pending` | `proposalOptionReject` | Traveller, Agent (comment required) | `OptionRejected` |
 | `Pending` | `Sent` | `proposalSend` (resend) | Agent | `ProposalSent` (`resend: true`) |
-| `Pending` | `Confirmed` | an `Approved` option's order reaches `Issued` | System | `ProposalConfirmed` (`trigger: OrderIssued`, `order`, `option`) |
+| `Pending` | `Confirmed` | an `Approved` option's order reaches `Issued` | the ticket; the entry carries **the actor who approved the option** | `ProposalConfirmed` (`trigger: OrderIssued`, `order`, `option`) |
 | `Pending` | `Confirmed` | `proposalConfirm` | Agent | `ProposalConfirmed` |
 | `New` | `Cancelled` | `proposalCancel` | Traveller, Agent, Admin | `ProposalCancelled` |
 | `Open` | `Cancelled` | `proposalCancel` | Traveller, Agent, Admin | `ProposalCancelled` |
@@ -388,9 +389,14 @@ The guards that keep it narrow:
 - Only the transition *to* `Issued` fires it. No other order status — `Cancelled`,
   `Expired`, `Voided`, flown — ever moves a proposal. Those remain facts about the order,
   read alongside the proposal for display and nothing more.
-- It writes **`ProposalConfirmed` against `System`**, with `details.trigger:
-  "OrderIssued"`, `details.order` and `details.option`, so a reader tells it from an agent
-  confirming by hand.
+- It writes **`ProposalConfirmed` against the actor who approved the option** — read back
+  from that option's `OptionApproved` entry — with `details.trigger: "OrderIssued"`,
+  `details.order` and `details.option`, so a reader tells it from an agent confirming by
+  hand. It is **neither `System` nor `Task`**, and that is the point: the ticket carries
+  out a decision the traveller (or the agent recording them) already made, and a robot
+  issuing it under auto ticketing changes who did the typing, not whose decision it was.
+  Attributing the confirmation to the platform or to the robot would lose the one name
+  the entry exists to keep.
 - It happens in the **same transaction** as the order's status write, on every path that
   writes `Issued` — the order update agw-api-v2 sends after `airOrderIssue`, and the
   airline-notification status route alike.
@@ -564,6 +570,15 @@ observes proposals and nothing else.
 - **Releasing holds** — rejected options, and siblings not chosen once `Confirmed` — is the
   robot's too, as the cancellation dispatch was.
 
+**Everything the robot writes is a `Task` entry**, labelled `AGW Tasks` and naming the
+task and the work it was doing: `OptionOffered` for the order it booked and linked,
+`OptionAutoTicketed` / `OptionAutoTicketFailed`, `OptionCancelFailed`, and the
+`OptionCancelRequested` of its own release sweep. None of those is `System` — a robot's
+act is the robot's, and an agency chasing a stuck ticket needs the trail to say which
+automation stopped. The one thing the robot does **not** sign is the confirmation:
+`ProposalConfirmed` carries the approver, because issuing is how the robot carries out
+their decision rather than a decision of its own.
+
 This is why approval moves the proposal to `Pending`, not `Confirmed`: the traveller has
 decided, and the agency (by hand or through its robot) still owes the ticket.
 
@@ -579,12 +594,41 @@ approved by the traveller, so this records provenance rather than behaviour.
 
 ## Actors
 
+**These five are the complete set**, and every entry carries exactly one of them.
+
 | Actor | Who |
 |---|---|
 | `Agent` | An agency agent, acting in BookingPad. |
 | `Traveller` | The proposal's **main contact**: one traveller profile of the agency, the sole approver. Acts in the traveller app, or in the travellers web app through a magic link. |
 | `Admin` | An AirGateway operator acting through the hub console. Kept distinct from the agency's own agents so a support intervention is never mistaken for something the agency did. |
-| `System` | Nobody performed it by hand: the expiry sweep, the proposals robot, a reshop finding an offer gone, the move back to `Open` after every option is rejected. |
+| `Task` | An **AirGateway automation** — one agw-tasks task — carrying out work somebody has already decided on: the proposals robot booking an offer option, auto ticketing an approved one, releasing a hold it was told to release. Kept distinct from `System` because a robot is a *named thing* an agency can be told about and an operator can go and look at, where "the platform" is not: "the proposals robot could not ticket this" is an answer, "the system could not" is not. Labelled **`AGW Tasks`**. |
+| `System` | **The platform's own act**, with no task and nobody at a keyboard behind it: drawing a consequence from a decision somebody else made — the move back to `Open` once every option is rejected, marking the unchosen siblings of a confirmed proposal for release — a reshop finding an offer gone, the expiry sweep. Kept because those entries are nobody's doing and must not be attributed to whoever happened to act just before them. Labelled **`AGW System`**. |
+
+### `Task` and `System` are told apart by who *initiated*, never by the action
+
+The same action can be written by either, so the rule is about the work, not the name:
+
+- **Anything an agw-tasks task does is a `Task` entry**, whatever it did. A task's action
+  is a task action, not a system action.
+- **`System` is the platform acting on its own**, inside a transaction somebody else's
+  decision started, or on a sweep the platform itself runs.
+- Where one entry point has **both callers**, the entry follows the caller rather than the
+  endpoint. The cancellation dispatch is the live case: agw-tasks' own sweep names itself
+  and writes `Task`; AGW API V2's order-status scheduler names no task, and that run is
+  `System`. `OptionCancelRequested` is therefore legitimately one or the other, and a
+  reader must not infer the actor from the action.
+
+Two properties that follow, and are normative:
+
+- **A `Task` entry carries no actor id.** It carries the task's own `taskName` and
+  `taskAction`, both mandatory — a task is identified by what it is and what it did, never
+  by the run that happened to execute it. An entry missing either is refused rather than
+  written half-formed.
+- **The two platform labels are `AGW Tasks` and `AGW System`**, a pair on purpose, so a
+  reader meets two platform actors rather than one name and one mystery. `AGW System`
+  replaces the `AirGateway` label new entries used to carry; **entries already written keep
+  the label they were written with**, because the trail is append-only and a relabelling
+  pass would be a rewrite of what the history says.
 
 ## History actions
 
@@ -597,25 +641,25 @@ says they did.
 |---|---|
 | `ProposalRaised` | The proposal was created. Always the first entry in a trail. |
 | `AgentAssigned` | An agent took the proposal, or it was reassigned or unassigned. |
-| `OptionOffered` | An agent attached an option. Details name it and the order backing it. |
+| `OptionOffered` | An agent attached an option. Details name it and the order backing it. Also written against `Task` when the proposals robot books an offer option and links the order to it, with `details.booked_by: "ProposalsRobot"`. |
 | `OptionWithdrawn` | An agent pulled an option back. |
 | `ProposalSent` | The proposal was sent to the traveller. `details.resend` is `true` for every send after the first, so the trail shows the round trips rather than flattening them. |
 | `OptionRejected` | An option was rejected — by `proposalOptionReject` (traveller, or agent with `details.on_behalf_of_traveller: true` and a **mandatory** comment), or against `System` with `details.reason: "NotChosen"` when the proposal was confirmed without it. |
 | `ProposalReopened` | A rejection left no option `Offered` or `Approved`, so the proposal went back to `Open`. `System` actor, `details.reason: "AllOptionsRejected"`. |
 | `OptionUnavailable` | A reshop no longer found an offer option's flights. `System` actor. |
-| `OptionAutoTicketed` | The proposals robot issued an approved option. Details name the order. `System` actor. |
-| `OptionAutoTicketFailed` | The proposals robot could not issue an approved option. Details carry the reason. `System` actor. |
+| `OptionAutoTicketed` | The proposals robot issued an approved option. Details name the order. `Task` actor — the robot is an agw-tasks task, and the entry names it. |
+| `OptionAutoTicketFailed` | The proposals robot could not issue an approved option. Details carry the reason. `Task` actor, naming the robot: the agency reading this needs to know *which* automation stopped, not that "the system" did. |
 | `ChangesRequested` | The traveller asked for different options or added detail. Their comment is in the details. |
 | `OptionApproved` | One or more options were approved. Details name **all** of them; siblings stay `Offered`. Normally the traveller's own act; when an agent recorded a choice the traveller gave them outside the app, the actor is the agent, `details.on_behalf_of_traveller` is `true` and `details.comment` (**mandatory** there) names the channel. |
 | `ProposalCancelled` | The proposal was cancelled. The actor says by which side. Comment **optional for the traveller** — forcing one produces filler rather than insight — and **mandatory for an agent or admin**, where it names the external channel the traveller's decision arrived through. |
-| `ProposalConfirmed` | The proposal reached `Confirmed`. Against `System` with `details.trigger: "OrderIssued"`, `details.order` and `details.option` when the approved order's ticket confirmed it; against the agent when confirmed by hand. |
-| `ProposalExpired` | The deadline fell due. `System` actor. |
+| `ProposalConfirmed` | The proposal reached `Confirmed`. Against **the actor who approved the option** — the traveller, or the agent who recorded their choice — with `details.trigger: "OrderIssued"`, `details.order` and `details.option` when the approved order's ticket confirmed it; against the agent when confirmed by hand. Never `System` and never `Task`: ticketing carries out an approval somebody gave, and the trail names them. |
+| `ProposalExpired` | The deadline fell due. `System` actor — the expiry sweep is the platform's own clock, not a task and nobody's decision. |
 | `ExpiryChanged` | The deadline was set, extended or cleared. Details carry old and new. |
 | `NoteAdded` | An internal free-text note. The agency talking to itself. |
 | `TravellerMessaged` | An agent wrote **to the traveller**. Kept apart from `NoteAdded` because the trail is evidence an agency shows that customer, so which of the two it was has to be legible. |
 | `AgencyMessaged` | The traveller wrote **to the agency**. The other half of `TravellerMessaged`, and the reason the trail needs no separate messages resource: the pair *is* the thread, each entry carrying its text in `details.message`, and the direction is legible from the action alone rather than inferred from the actor. Both are visible to both sides. |
-| `OptionCancelRequested` | A rejected option's airline hold was handed to the cancellation dispatch (the proposals robot's release job). One entry **per attempt**, so the trail shows the retrying rather than hiding it. `System` actor. |
-| `OptionCancelFailed` | Releasing a rejected option's hold failed permanently. `System` actor. |
+| `OptionCancelRequested` | A rejected option's airline hold was handed to the cancellation dispatch (the proposals robot's release job). One entry **per attempt**, so the trail shows the retrying rather than hiding it. **`System` or `Task`, by who queued it**: `System` when the release was queued as the direct consequence of a rejection or of a confirmation releasing the siblings, `Task` when agw-tasks' own sweep picked the option up. The action alone does not say which — read the actor. |
+| `OptionCancelFailed` | Releasing a rejected option's hold failed permanently. `Task` actor: only the robot that attempted the release reports this, and the agent it is written for needs to know which automation gave up. |
 
 ### The two trails
 
@@ -843,9 +887,10 @@ Deliberate, tracked, and never precedent.
 | **The activity feed is specified here and not yet built.** The two operations above, `bookings.proposal_history_seen` and the BookingPad bell are normative but unimplemented; this page landed first, as it must. Following in hub, then AGW API V2, then BookingPad. | In progress |
 | **Nothing is delivered to the agency.** No email, push or webhook reaches an agency: it learns a traveller wrote by looking, which is what makes the feed load-bearing rather than a convenience. The traveller's three emails are specified above and not yet built. | Open |
 | **Offer options, rejecting one by one, reopening, the proposals robot, traveller emails, magic links and the travellers web app are specified here and not yet built.** Normative ahead of the code, as this page requires; tracked in agw-v2-specs as `add-proposal-offer-options` and `add-travellers-web-app`, both awaiting foundation-rule approval. | Open |
-| **The expiry sweep is not implemented.** `Expired` is declared, seeded and mirrored everywhere, and the transitions above are normative — but nothing yet moves a proposal into it. It will follow the `/agw/orders/status/expire` precedent: a cross-tenant scheduler-driven `POST` deriving the outstanding set from current state on every run, which makes the sweep itself the retry. | Open |
+| **The expiry sweep is not implemented.** `Expired` is declared, seeded and mirrored everywhere, and the transitions above are normative — but nothing yet moves a proposal into it. It will follow the `/agw/orders/status/expire` precedent: a cross-tenant scheduler-driven `POST` deriving the outstanding set from current state on every run, which makes the sweep itself the retry. That precedent is driven by AGW API V2's own `order-status` scheduler rather than by agw-tasks, which is why `ProposalExpired` is specified against `System` above; if the sweep is ever driven by an agw-tasks task instead, its entries become `Task` by the who-initiated rule, exactly as the cancellation dispatch's do. | Open |
 | **An agency cannot record that *it* turned a request down.** The agency can now cancel from any live status, but `Cancelled` asserts the **traveller's** decision however it was entered, so *the agency declined this* is still not recordable and "how often did we turn work away?" cannot be answered apart from "how often did customers say no?". An agency-side terminal status is the fix if that question is ever asked — reusing `Cancelled` for it is not, because it would corrupt the one thing that status means. | Open |
 | **The vocabulary is migrated in hub; the other layers follow.** hub-api-v2 stores the seven statuses above, the six option statuses and the action names on this page (migration `20260908135533_proposals_canonical_vocabulary`), and ships `proposalCancel` (both scopes, any live status), `proposalApprove` (both scopes) and Confirmed-on-issue. AGW API V2, BookingPad and the traveller app are being migrated in the PRs that follow hub's; until each lands, that layer still speaks the older set. | In progress |
+| **`Task`, and the `AGW System` label, land with `add-order-history-actors`.** The five actor types, the `taskName` / `taskAction` pair and the two platform labels above are specified here and ship across hub-api-v2, AGW API V2, agw-tasks, BookingPad and hub-web-v2 in that change. Until each layer's PR lands, it writes or renders the older four types, and a surface that does not yet know `Task` must show it under its raw name rather than drop the entry. **Entries written before the change keep the `AirGateway` label and the actor they were written with**; nothing is rewritten, so a long trail legitimately carries both labels. | In progress |
 | **Send is not its own operation.** Attaching the first option still moves the proposal to `Sent` on every layer; `proposalSend` and the `Pending` → `Sent` resend do not exist, and `proposalRequestChanges` does not either. The transitions above are normative regardless. | Open |
 | **Approve takes one option, not a list, and rejects the siblings.** `proposalApprove` on every layer approves a single `option_agw_id` and moves the other options to `Rejected` at once; the list, and siblings staying `Offered` until `Confirmed`, are not implemented. | Open |
 | **Expired options' airline holds are not released.** Cancelling a proposal moves its `Offered` and `Approved` options to `Expired`, but the cancellation dispatch follows `Rejected` options only, so those orders stay held with the airline until their own payment time limit lapses. Extending the dispatch to `Expired` options of a `Cancelled` proposal is the fix; naming a failure there `RejectionFailed` would be wrong, so it wants its own status or a rename first. | Open |
