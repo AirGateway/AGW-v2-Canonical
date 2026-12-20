@@ -387,7 +387,7 @@ The guards that keep it narrow:
   `Rejected` one, or an order that backs no option moves nothing.
 - The proposal MUST be in **`Pending`**. Any other status moves nothing.
 - Only the transition *to* `Issued` fires it. No other order status — `Cancelled`,
-  `Expired`, `Voided`, flown — ever moves a proposal. Those remain facts about the order,
+  `Expired`, `Voided`, `Started`, `Completed` — ever moves a proposal. Those remain facts about the order,
   read alongside the proposal for display and nothing more.
 - It writes **`ProposalConfirmed` against the actor who approved the option** — read back
   from that option's `OptionApproved` entry — with `details.trigger: "OrderIssued"`,
@@ -788,7 +788,7 @@ The traveller app has two lists, and the rule for each is short:
   `Pending` — plus `Cancelled` and `Expired` as history. **`Confirmed` is not shown
   there.** A confirmed proposal has turned into a booking, and the booking is what the
   traveller now looks at.
-- **Bookings** shows every order **from `Issued` onwards** — issued, flown, part-flown —
+- **Bookings** shows every order **from `Issued` onwards** — issued, started, completed —
   that the traveller is a passenger on, **whether or not a proposal ever existed for it**.
   An agency may deliver a ready-to-fly booking with no proposal at all, and it appears
   exactly like one that came out of a proposal; the proposal process is a way to get to a
