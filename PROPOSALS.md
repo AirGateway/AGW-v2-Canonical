@@ -80,7 +80,7 @@ same thing:
 
 | | Means |
 |---|---|
-| **Proposal** `Pending` | The ball is with the **agency**. The traveller has acted — approved an option, or asked for changes — and an agent now owes them something. |
+| **Proposal** `Pending` | The ball is with the **agency**. The traveller has approved an option, and an agent now owes them a ticket. |
 | **Order** `Pending` | The order is **held with the airline**, unticketed, inside its payment time limit. |
 
 This overlap is **deliberate and recorded**, not an oversight: `Pending` is what agents
@@ -102,9 +102,9 @@ no other value may ever be written to `proposal.status`.
 | Status | Meaning | Waiting on | Terminal |
 |---|---|---|---|
 | `New` | Fresh new traveller-initiated proposal request. | the agency | no |
-| `Open` | Proposal request accepted and/or assigned to an agent. The agency's draft: options attached here are not shown to the traveller until the proposal is sent. Also where a proposal returns when the traveller has rejected every option. | the agency | no |
+| `Open` | Proposal request accepted and/or assigned to an agent. The agency's draft: options attached here are not shown to the traveller until the proposal is sent. Also where a proposal returns when the traveller has rejected every option or asked for changes. | the agency | no |
 | `Sent` | The proposal has at least one option attached and has been sent to the traveller for review/approval. | the traveller | no |
-| `Pending` | Requires agent action. The traveller has approved one, or added comments/detail to get new options. Can be **resent**, which sets it to `Sent` again. | the agency | no |
+| `Pending` | Requires agent action. The traveller has approved one or more options. Can be **resent** while nothing is `Approved`, which sets it to `Sent` again. | the agency | no |
 | `Expired` | The expiration time of the proposal is due. | — | **yes** |
 | `Cancelled` | The proposal was actively cancelled: by the traveller, or by the **agency** at any time and from any live status — including a cancellation the traveller gave them outside the platform. | — | **yes** |
 | `Confirmed` | The traveller has approved one or more orders among the options, their orders have been issued, and the proposal is fulfilled. Reached the moment an approved option's order reaches `Issued`, or by an agent confirming explicitly. | — | **yes** |
@@ -126,12 +126,14 @@ sending are **two separate acts**: an agent assembles options while the proposal
 **resend**, allowed from `Sent` and from `Pending` (while nothing is `Approved`), and each
 one reaches the traveller again (see [Traveller access](#traveller-access-email-and-magic-link)).
 
-**`Pending`** — the agency owes the traveller a move. Reached two ways, and the status
-alone does not distinguish them (the trail does):
+**`Pending`** — the agency owes the traveller a ticket: the traveller **approved** one or
+more options, and the agent must issue and confirm.
 
-1. the traveller **approved** one or more options → the agent must issue and confirm;
-2. the traveller **asked for changes** or added detail → the agent must revise the
-   options and resend.
+A traveller who **asks for changes** does not reach `Pending`. The proposal goes back to
+`Open`, the agency's draft, exactly as when every option is rejected: the agency owes a
+revised set of options, which is what `Open` already means, and `Pending` stays the one
+status that says *an option was chosen*. The trail (`ChangesRequested`) says why it
+reopened.
 
 **`Expired`** — nothing was agreed in time: the deadline the agent set lapsed, or every
 live option stopped being valid (see [Deadlines](#deadlines-the-proposals-and-the-options)).
@@ -178,7 +180,7 @@ stateDiagram-v2
     Sent --> Open: every option rejected (System)
 
     Sent    --> Pending: proposalApprove (traveller, OR agent recording the traveller's choice)
-    Sent    --> Pending: proposalRequestChanges (traveller wants new options)
+    Sent    --> Open:    proposalRequestChanges (traveller, OR agent recording it)
     Pending --> Pending: proposalOptionOffer / proposalOptionWithdraw / proposalOptionReject
     Pending --> Sent:    proposalSend (RESEND - only while nothing is Approved)
 
@@ -218,9 +220,10 @@ stateDiagram-v2
         option's order confirms the proposal. The one
         order-driven transition, and one-directional.
 
-        Sent -> Open happens only when a rejection leaves
-        no option Offered or Approved: the ball goes back
-        to the agency, which offers again and resends.
+        Sent -> Open happens when a rejection leaves no
+        option Offered or Approved, or when the traveller
+        asks for changes: the ball goes back to the
+        agency, which offers again and resends.
     end note
 
     Confirmed --> [*]
@@ -249,7 +252,7 @@ with `409 Conflict`.
 | `Sent` | `Sent` | `proposalSend` (resend) | Agent | `ProposalSent` (`resend: true`) |
 | `Sent` | `Open` | `proposalOptionReject` leaves no option `Offered` or `Approved` | Traveller, Agent (comment required); the move is System's | `OptionRejected`, then `ProposalReopened` (`reason: AllOptionsRejected`) against `System` |
 | `Sent` | `Pending` | `proposalApprove` | Traveller, Agent (comment required) | `OptionApproved` |
-| `Sent` | `Pending` | `proposalRequestChanges` | Traveller | `ChangesRequested` |
+| `Sent` | `Open` | `proposalRequestChanges` | Traveller, Agent (on the traveller's behalf) | `ChangesRequested` (agent-recorded entries carry `on_behalf_of_traveller: true`) |
 | `Pending` | `Pending` | `proposalOptionOffer` / `proposalOptionWithdraw` | Agent | `OptionOffered` / `OptionWithdrawn` |
 | `Pending` | `Pending` | `proposalOptionReject` | Traveller, Agent (comment required) | `OptionRejected` |
 | `Pending` | `Sent` | `proposalSend` (resend) | Agent | `ProposalSent` (`resend: true`) |
@@ -286,10 +289,15 @@ with `409 Conflict`.
 - **`proposalOptionReject` is open to the traveller *and* to the agency**, on an `Offered`
   option of a `Sent` or `Pending` proposal, with the same comment rule as approve: an
   agency-side rejection **MUST carry a comment** naming the channel.
-- **`proposalRequestChanges` is the traveller's alone**, and only from `Sent`. One
-  belonging to another traveller is reported **not found**, never forbidden — the two
-  must be indistinguishable to a caller guessing ids. The same not-found rule applies to
-  every traveller- or agency-scoped operation on this page.
+- **`proposalRequestChanges` is open to the traveller *and* to the agency**, only from
+  `Sent`, and moves the proposal back to `Open`. The request is always the traveller's;
+  an agent records one the traveller made by phone or email, on the same reasoning as
+  cancel. Its comment is **mandatory for both sides**: a request for changes that does
+  not say what to change is one nobody can serve. The options are left as they are; the
+  traveller has not rejected them, and withdrawing one is the agent's call, made with the
+  airline holds in view. One belonging to another traveller is reported **not found**,
+  never forbidden — the two must be indistinguishable to a caller guessing ids. The same
+  not-found rule applies to every traveller- or agency-scoped operation on this page.
 - **`proposalCancel` is open to the traveller *and* to the agency**, from any live
   status — `New`, `Open`, `Sent` or `Pending`. It is the one operation both sides hold.
   Terminal is `409`, and it is the only guard on the transition itself: there is no
@@ -891,7 +899,6 @@ Deliberate, tracked, and never precedent.
 | **An agency cannot record that *it* turned a request down.** The agency can now cancel from any live status, but `Cancelled` asserts the **traveller's** decision however it was entered, so *the agency declined this* is still not recordable and "how often did we turn work away?" cannot be answered apart from "how often did customers say no?". An agency-side terminal status is the fix if that question is ever asked — reusing `Cancelled` for it is not, because it would corrupt the one thing that status means. | Open |
 | **The vocabulary is migrated in hub; the other layers follow.** hub-api-v2 stores the seven statuses above, the six option statuses and the action names on this page (migration `20260908135533_proposals_canonical_vocabulary`), and ships `proposalCancel` (both scopes, any live status), `proposalApprove` (both scopes) and Confirmed-on-issue. AGW API V2, BookingPad and the traveller app are being migrated in the PRs that follow hub's; until each lands, that layer still speaks the older set. | In progress |
 | **`Task`, and the `AGW System` label, land with `add-order-history-actors`.** The five actor types, the `taskName` / `taskAction` pair and the two platform labels above are specified here and ship across hub-api-v2, AGW API V2, agw-tasks, BookingPad and hub-web-v2 in that change. Until each layer's PR lands, it writes or renders the older four types, and a surface that does not yet know `Task` must show it under its raw name rather than drop the entry. **Entries written before the change keep the `AirGateway` label and the actor they were written with**; nothing is rewritten, so a long trail legitimately carries both labels. | In progress |
-| **Send is not its own operation.** Attaching the first option still moves the proposal to `Sent` on every layer; `proposalSend` and the `Pending` → `Sent` resend do not exist, and `proposalRequestChanges` does not either. The transitions above are normative regardless. | Open |
 | **Approve takes one option, not a list, and rejects the siblings.** `proposalApprove` on every layer approves a single `option_agw_id` and moves the other options to `Rejected` at once; the list, and siblings staying `Offered` until `Confirmed`, are not implemented. | Open |
 | **Expired options' airline holds are not released.** Cancelling a proposal moves its `Offered` and `Approved` options to `Expired`, but the cancellation dispatch follows `Rejected` options only, so those orders stay held with the airline until their own payment time limit lapses. Extending the dispatch to `Expired` options of a `Cancelled` proposal is the fix; naming a failure there `RejectionFailed` would be wrong, so it wants its own status or a rename first. | Open |
 | **BookingPad has no agent-side approve or cancel yet.** Both exist on hub; BookingPad's action bar still shows the status-gated "Reject" that the old close carried, and no per-option approve. Follows in the BookingPad PR. | In progress |
