@@ -800,6 +800,13 @@ may be inserted, but the minimal sequence is three requests:
 > event (`AirOrderCreated`). Optional requests may extend the sequence, but the success
 > condition remains the final `airOrderCreate` returning OK, and an incomplete sequence
 > means **no order is created** (no state change).
+>
+> Not every airline takes a hold. `AirOrderCreate` is refused, before anything is sent to
+> the airline, for a provider with `pre_order.force_payment_booking` on and for every
+> Kyte airline whatever its flags (403 `AGW_booking_on_hold_not_allowed`). These airlines
+> enter only through `AirOrderCreateAndIssue`; a Kyte airline is booked at
+> `AirOfferPaymentInfo` first (see below). Kyte orders already held stay payable
+> (`AirOrderIssue`) and cancellable (`AirOrderCancel`).
 
 #### `AirOrderCreateAndIssue` (example)
 
@@ -812,10 +819,17 @@ lands it directly in `Issued` rather than `Pending`.
 | Provider | Request sequence | Success condition | Emits |
 |---|---|---|---|
 | `PROVIDER_TEMPLATE` | 1. `airShopping` → 2. `airOfferConfirm` → *(optional: `airSeatAvailability`, `airServiceList`)* → 3. `airOrderCreateAndIssue` (with form of payment) | step 3 returns OK | `AirOrderIssued` |
+| Kyte (`FR`, `U2`, `W6`, `HV`, `LS`, `V7`) | at `AirOfferPaymentInfo`: 1. `orderCreate` (book the passengers, or reuse the offer's booking) → 2. `orderAddSeats` → 3. `orderAddServices` → 4. `orderRetrieve` → *(card sent: 5. card fees)*; then at `AirOrderCreateAndIssue`: 6. `orderIssue` (pay that booking) → 7. `orderRetrieve` | step 6 returns OK | `AirOrderIssued` |
 
 > Same shopping/offer steps as `AirOrderCreate`; the final request differs by carrying a
 > form of payment. Collapses to the canonical transition `start → issued` and the
 > event `AirOrderIssued`. An incomplete sequence means no order is created (no state change).
+>
+> Kyte books in the offer stage: the booking made at `AirOfferPaymentInfo` is an airline
+> hold on the offer, **not an AGW order**, so it is no state and emits no event. The order
+> begins only when `AirOrderCreateAndIssue` pays it. A refused seat or service, or a
+> refused payment, creates no order; the booking stays on the offer for the next quote,
+> and an unused one expires at the airline (it is never cancelled).
 
 #### `AirOrderIssue` (example)
 
@@ -827,10 +841,32 @@ of which is optional:
 | Provider | Request sequence | Success condition | Emits |
 |---|---|---|---|
 | `PROVIDER_TEMPLATE` | *(optional: 1. `airOrderReprice`)* → 2. `airOrderIssue` | `airOrderIssue` returns OK | `AirOrderIssued` |
+| `FLX` (17.2), `LH` / `LHG` | *(when a stored seat/service is `HN`: 1. `airOrderRetrieve`, repeated until no seat/service is `HN`)* → 2. `IATA_OrderChangeRQ` (17.2, order + payment) | returns tickets | `AirOrderIssued` |
 
 > Collapses to the canonical transition `pending → issued` and the event
 > `AirOrderIssued`. `airOrderReprice` is optional; an incomplete sequence means the order
 > stays `Pending` (no state change).
+> A hold booked with seats or services on FLX holds them `HN` for a few seconds after the
+> create, and an issue sent before FLX confirms them is not refused: it tickets the
+> flights and issues no EMD for them. So the issue waits as paying pending items does, and
+> an item still `HN` when the wait gives up means no issue and no state change
+> (`AGW_pending_item_not_confirmed`). Whatever an issue leaves unpaid stays on the issued
+> order as its pending items.
+
+Paying an issued order's pending items is the same workflow on another provider request:
+
+| Provider | Request sequence | Success condition | Emits |
+|---|---|---|---|
+| `PROVIDER_TEMPLATE` | 1. `airOrderIssue` (pay pending items: order + form of payment, no items named) | `airOrderIssue` returns OK | `AirOrderPendingItemsPaid` |
+| `LHG` (FLX 24.1) | *(when a stored seat/service is `HN`: 1. `airOrderRetrieve`, repeated until no seat/service is `HN`)* → 2. `IATA_OrderChangeRQ` (order + `PaymentFunctions`, amount left to the airline) | returns an `IATA_OrderViewRS` | `AirOrderPendingItemsPaid` |
+| `FLX` (17.2) | *(when a stored seat/service is `HN`: 1. `airOrderRetrieve`, repeated until no seat/service is `HN`)* → 2. `IATA_OrderChangeRQ` (`Payment>OrderItemID` = the pending items, amount 0.00) | `IATA_OrderChangeRQ` returns OK | `AirOrderPendingItemsPaid` |
+
+> Self-transition on `Issued`; an incomplete request pays nothing (no state change, no
+> event). Only providers with `order.ticketed.method_pay_pending_items` on are asked.
+> FLX confirms an ancillary added unpaid a few seconds later (`HN` → `HD` on 17.2,
+> `HN` → `HK` on LH's 24.1) and refuses to be paid for it before then. An item still
+> `HN` when the wait gives up means no payment and no state change; the item stays on
+> the order, unpaid (`AGW_pending_item_not_confirmed`).
 
 #### `AirOrderVoid` (example)
 
@@ -863,28 +899,29 @@ Three required steps (named after its last request, per the naming rule):
 
 > Drawn in [§ `AirOrderAddServices`](#airorderaddservices).
 
-Servicing operation on an already-issued order. **No state implication** — the order is
-`Issued` and remains `Issued`. Two requests:
+Servicing operation on a held or issued order. **No state implication** — the order stays
+`Pending` or `Issued`. On a held order the services are added unpaid and paid with the order
+at issue (`AirOrderAddAndIssueServices` is refused there). Two requests:
 
 | Provider | Request sequence | Success condition | Emits |
 |---|---|---|---|
 | `PROVIDER_TEMPLATE` | 1. `airOrderServiceList` → 2. `airOrderAddServices` | `airOrderAddServices` returns OK | `AirOrderServicesAdded` |
 
-> Self-transition on `Issued` (no status change); emits `AirOrderServicesAdded`. An
+> Self-transition on `Pending` or `Issued` (no status change); emits `AirOrderServicesAdded`. An
 > incomplete sequence means no services are added (and, as always, no state change).
 
 #### `AirOrderAddSeats` (example)
 
 > Drawn in [§ `AirOrderAddSeats`](#airorderaddseats).
 
-Same shape as `AirOrderAddServices`, for seats. **No state implication** — order is
-`Issued` and remains `Issued`. Two requests:
+Same shape as `AirOrderAddServices`, for seats. **No state implication** — the order stays
+`Pending` or `Issued`; on a held order the seats are paid with the order at issue. Two requests:
 
 | Provider | Request sequence | Success condition | Emits |
 |---|---|---|---|
 | `PROVIDER_TEMPLATE` | 1. `airOrderSeatList` → 2. `airOrderAddSeats` | `airOrderAddSeats` returns OK | `AirOrderSeatsAdded` |
 
-> Self-transition on `Issued` (no status change); emits `AirOrderSeatsAdded`. An
+> Self-transition on `Pending` or `Issued` (no status change); emits `AirOrderSeatsAdded`. An
 > incomplete sequence means no seats are added (no state change).
 
 #### `AirOrderRemoveServices` (example)
@@ -970,6 +1007,20 @@ Two required steps (workflow named after its last request, per the naming rule):
 > Collapses to the canonical transition `issued → refunded` and the event
 > `AirOrderRefunded`. Both steps required; an incomplete sequence means no state change
 > (order stays `Issued`).
+
+#### `AirOrderAcceptDisruption` (example)
+
+One request, or none (see [`AirOrderAcceptDisruption` — answering a notification](#airorderacceptdisruption--answering-a-notification)).
+**No state implication** — the order stays where it was.
+
+| Provider | Request sequence | Success condition | Emits |
+|---|---|---|---|
+| `PROVIDER_TEMPLATE` | 1. `airOrderAcceptDisruption` (single request) | `airOrderAcceptDisruption` returns OK | `AirOrderDisruptionAccepted` |
+| `TK` | *(none — no acceptance message exists)* | recorded platform-side | `AirOrderDisruptionAccepted` |
+
+> Self-transition on the current state; emits `AirOrderDisruptionAccepted`. An
+> incomplete request means nothing is accepted (no state change, no event). The
+> `PROVIDER_TEMPLATE` row is ported for no airline yet.
 
 Replace `PROVIDER_TEMPLATE` and the request names with real values as you onboard each
 airline. Keep the last two columns invariant across rows — they are dictated by the
