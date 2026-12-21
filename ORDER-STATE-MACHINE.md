@@ -422,11 +422,14 @@ Each trigger links to [its diagram](#diagrams--one-per-workflow).
 | [`airOrderRetrieve`](#airorderretrieve-reporting-blocked-or-unknown) (response unmappable) | detection | *any* → `Unknown` | `AirOrderUnknown` |
 | [`airOrderRetrieve`](#airorderretrieve-reporting-blocked-or-unknown) (block cleared / temporary error resolved) | detection | `Blocked` → *prior state* | `AirOrderUnblocked` |
 | [`airOrderRetrieve`](#airorderretrieve-reporting-blocked-or-unknown) (state mappable again / temporary error resolved) | detection | `Unknown` → *prior state* | `AirOrderRecovered` |
+| `airOrderRetrieve` (airline changed the itinerary) | detection | *any non-terminal — no status change* | `AirOrderChangedExternally` |
 | `airOrderRetrieve` (no change detected) | detection | *none — state unchanged* | *none* |
-| [`AirOrderAddServices`](#airorderaddservices) | outbound | `Issued` → `Issued` (servicing, no status change) | `AirOrderServicesAdded` |
-| [`AirOrderAddSeats`](#airorderaddseats) | outbound | `Issued` → `Issued` (servicing, no status change) | `AirOrderSeatsAdded` |
+| [`AirOrderAddServices`](#airorderaddservices) | outbound | `Pending` / `Issued` → same state (servicing, no status change) | `AirOrderServicesAdded` |
+| [`AirOrderAddSeats`](#airorderaddseats) | outbound | `Pending` / `Issued` → same state (servicing, no status change) | `AirOrderSeatsAdded` |
 | [`AirOrderRemoveServices`](#airorderremoveservices) | outbound | `Issued` → `Issued` (servicing, no status change) | `AirOrderServicesRemoved` |
 | [`AirOrderRemoveSeats`](#airorderremoveseats) | outbound | `Issued` → `Issued` (servicing, no status change) | `AirOrderSeatsRemoved` |
+| [`AirOrderAcceptDisruption`](#airorderacceptdisruption--answering-a-notification) | outbound | `Pending` / `Issued` / `PartFlown` → same state (no status change) | `AirOrderDisruptionAccepted` |
+| [`AirOrderIssue`](#airorderissue--paying-pending-items) (pay pending items) | outbound | `Issued` → `Issued` (no status change) | `AirOrderPendingItemsPaid` |
 | [`airOrderChangeNotif`](#airorderchangenotif) | inbound (airline callback) | *none — no status change* | `AirOrderChangeNotified` (carries `TYPE`) |
 
 Any `(from, to)` pair not in this table is **invalid** and must be rejected.
@@ -440,9 +443,16 @@ Notes on the detection rows:
 - **`Blocked` → *prior state*** and **`Unknown` → *prior state*** restore the exact
   state the order held immediately before entering `Blocked`/`Unknown` (which may be
   a terminal state). The prior state MUST be preserved when entering either status.
+- **`AirOrderChangedExternally`** is the one detection row that drives **no
+  transition at all**. The airline changed the *itinerary* — retimed, renumbered or
+  cancelled a flight — without changing the order's status, so none of the rows above
+  fire and this event is the entire record that it happened. It is emitted whenever the
+  retrieve's itinerary differs from the stored one, independently of the status rows,
+  and only from a non-terminal state: a settled order's itinerary is history, not news.
+  The event carries the before/after diff of the affected segments.
 - **A no-change `airOrderRetrieve` is a no-op.** When the retrieve confirms the
-  current state, no transition occurs and no event is emitted. The table row exists
-  to make this explicit; it is the common case.
+  current state *and* the itinerary, no transition occurs and no event is emitted. The
+  table row exists to make this explicit; it is the common case.
 
 ## `airOrderChangeNotif` — inbound callback
 
@@ -503,6 +513,93 @@ carries exactly one of the following values. None of them transition the state m
 > via `airOrderRetrieve` (detection). Use `UnknownNotification` as the fallback for
 > unmapped values.
 
+## `airOrderRetrieve` on an ended order
+
+An order in a terminal state is not retrieved from the airline. Its lifecycle is over
+(Rule 2), so there is nothing left to detect, and whatever the airline says about it
+now cannot move it. `airOrderRetrieve` serves the stored order instead, whichever mode
+was asked for: no provider request, no write, no event, no log entry.
+
+A client that asked for the airline explicitly (`Ag-OrderRetrieve-Mode: airline`) is
+told so: the stored order comes back with a warning saying it was not retrieved from
+the airline. A client that sent no mode gets the stored order without comment, the
+same as a `cached` retrieve.
+
+`PartFlown`, `Blocked` and `Unknown` are not terminal and are still retrieved. That is
+what lets a `Blocked` or `Unknown` order return to the state it held before, terminal
+or not.
+
+## `airOrderRetrieve` when the order's airline cannot be used
+
+An order whose airline this API may not use is not retrieved from the airline either.
+That covers a provider switched off for AGW API v2 (its `apis.v2` provider flag), a
+provider deactivated platform-wide, and a connection the consumer no longer holds. A
+consumer connection that is only inactive or switched off by the agency is not one of
+these: it stops new sales of that airline to the consumer, but its existing orders are
+retrieved from the airline and serviced as usual. `airOrderRetrieve` serves the stored
+order as a `cached` retrieve does: no provider request, no write, no event, no log
+entry, and no allowed actions on the response.
+
+Unless the client asked for `cached`, the response carries a warning saying the order
+was not retrieved from the airline and why. The order itself is untouched, but no
+detection transition (Rule 8) can happen for it through this API until its airline is
+usable again. Every outbound workflow on it is refused (422 `AGW_airline_disabled`, or
+401 `AGW_providers_missing` when the consumer holds no connection to the provider), so
+it moves no status either.
+
+## `AirOrderAcceptDisruption` — answering a notification
+
+`AirOrderAcceptDisruption` is the agency's answer to an airline-initiated change
+reported by `airOrderChangeNotif`: it accepts the change. It is the only outbound
+workflow that answers a notification, and like the notification itself it moves **no**
+status — the order stays in the state it held. What it records is the acceptance: the
+notifications it covers are marked as responded to, and it emits
+`AirOrderDisruptionAccepted`. Whatever the change did to the order's status was already
+discovered by `airOrderRetrieve`, never by accepting it.
+
+It runs from `Pending`, `Issued` and `PartFlown` only. A terminal order has nothing left
+to accept, and `Blocked` / `Unknown` are no state to answer the airline from.
+
+It covers only the notifications that ask for the change to be accepted (`AcceptChange`
+in their follow-up actions). An informational notification asks nothing, and a provider
+whose `accept_change` follow-up is off does not offer accepting at all.
+
+It is the one workflow that may map to **zero** provider requests. Some airlines take no
+acceptance message at all (TK has no `AcceptChange` node); for those the acceptance is
+recorded platform-side only. Where the airline does take one, the binding rule applies
+unchanged: the acceptance is recorded only when the airline confirms it.
+
+## `AirOrderIssue` — paying pending items
+
+`AirOrderIssue` is the one workflow that pays for something already booked. On a
+`Pending` order it is the issue row above: the order moves to `Issued` and emits
+`AirOrderIssued`. That holds for a hold a deferred `AirOrderRebook` left as well; the
+rebook it settles is what the order's stored list says it owes.
+
+On an `Issued` order it pays what the order holds unpaid — seats or services added with
+deferred payment, a rebook still to be settled — and moves **no** status: the order
+stays `Issued` and the workflow emits `AirOrderPendingItemsPaid`. It is not a second
+issuance, so it never emits `AirOrderIssued`.
+
+The client never names what is paid. The items are the ones stored against the order
+(its pending list, `pendingItems` in the API), all of them, and the payment must be
+exactly what `AirOfferPaymentInfo` quotes for them. An issued order with nothing
+pending has nothing to pay and is refused, as is every other status: a terminal order
+is over, and `Blocked` / `Unknown` are no state to pay the airline from. Commit on
+success applies as everywhere: the items are recorded as paid only when the airline
+confirms the payment.
+
+What is owed is paid first. While a ticketed order (an issued or part-flown one, or the
+hold a deferred rebook left) still lists pending items, it is not rebooked
+(`AirOrderRebook`, `AirOrderRebookAndIssue`) or split. While one of them is a rebook,
+no seats or services are added to it either. These workflows are refused
+(`AGW_order_has_pending_items`) and `allowedRequests` answers `false` for them and for
+their read-only steps: reshop, seat map and service list. A hold that was never
+ticketed is not held back: what it lists is paid with the order at issue. For the same
+reason it shows no `pendingItems`: the seats and services added to it stay in the
+order's `seats` and `services`, without `paymentStatus: pending`, and are listed as
+pending only if the issue leaves them unpaid.
+
 ## `AirOrderSplit` — structural operation
 
 > Drawn in [§ `AirOrderSplit`](#airordersplit).
@@ -561,12 +658,15 @@ resolve.
    `Issued` (`AirOrderCreateAndIssue`). Nothing else creates an order.
 2. **Terminal states are final.** `Cancelled`, `Expired`, `Voided`, `Refunded`,
    `AllFlown`, `SomeFlown`, `AllNoShow` end the lifecycle unconditionally.
-   `PartFlown` is **never** terminal (see Rule 5 and the Coupon model). The only thing
-   that may follow a terminal state is `Blocked` or `Unknown`, and only as reported by
-   `airOrderRetrieve` — and from there the only way forward is back to that same
-   terminal state (Rule 3).
+   `PartFlown` is **never** terminal (see Rule 5 and the Coupon model). No workflow
+   runs against a terminal order, and it is not retrieved from the airline again
+   (see [*`airOrderRetrieve` on an ended order*](#airorderretrieve-on-an-ended-order)).
+   The machine still lets `Blocked` or `Unknown` follow a terminal state, and from
+   there the only way forward is back to that same terminal state (Rule 3), but no
+   request triggers that edge any more.
 3. **`Blocked` and `Unknown` are universal and non-terminal.** Reachable from every
-   state (including terminal ones) via `airOrderRetrieve`. Both can stem from a
+   state via `airOrderRetrieve` — in the machine, terminal ones included, though an
+   ended order is no longer retrieved from the airline (Rule 2). Both can stem from a
    **temporary error**, so neither is terminal: a later `airOrderRetrieve` may return
    the order to the exact state it held before entering them (emitting
    `AirOrderUnblocked` / `AirOrderRecovered`). The prior state MUST therefore be
@@ -588,7 +688,8 @@ resolve.
    `Pending`; `AirOrderRebookAndIssue` keeps it `Issued` and emits `AirOrderReissued`.
 7. **`airOrderChangeNotif` never transitions state.** It is inbound, informational,
    and associated to the order; it only emits `AirOrderChangeNotified` with a `TYPE`.
-8. **`airOrderRetrieve` is the mechanism for *every* detection transition.** All
+8. **`airOrderRetrieve` is the mechanism for *every* detection transition** — on an
+   order that has not ended (see [*`airOrderRetrieve` on an ended order*](#airorderretrieve-on-an-ended-order)). All
    airline-sourced outcomes — external issuance (`AirOrderIssueExternal`), `Expired`,
    `AllFlown`, `SomeFlown`, `AllNoShow`, `PartFlown`, `Blocked`, `Unknown`, and
    `Blocked`/`Unknown` recovery — are discovered by an `airOrderRetrieve`, never by
@@ -598,8 +699,14 @@ resolve.
    Airline state reported by `airOrderRetrieve` overrides local
    state when it maps to a known state; every such override corresponds to a detection
    row in the table.
-9. **A no-change `airOrderRetrieve` is a no-op.** When the retrieve confirms the
-   order's current state, it drives no transition and emits no event.
+9. **A no-change `airOrderRetrieve` is a no-op — but "no change" means no *status*
+   change.** When the retrieve confirms the order's current state, it drives no
+   transition. It still emits `AirOrderChangedExternally` if the airline changed the
+   **itinerary** while leaving the status alone, which is what a retiming or a
+   renumbering looks like: the order stays `Issued` and no detection row above fires,
+   so that event is the only record the change happened. It transitions nothing, like
+   the servicing rows and `AirOrderChangeNotified`. A retrieve that confirms both the
+   status and the itinerary emits nothing at all, and is the common case.
 
 ## API Requester — provider-specific layer
 
