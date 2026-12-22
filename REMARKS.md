@@ -374,7 +374,7 @@ edit, delete, duplicate — is a manager-only action, separate from picking.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `id` | UUID | issued | The `public.remarks` primary key, plain — not a minted handle, see [IDS.md](IDS.md). |
+| `id` | string | issued | `rmk-` plus the `public.remarks` primary key without dashes. Requests also accept the bare UUID. See [IDS.md](IDS.md#a-platform-key-takes-a-prefix-not-a-hash). |
 | `name` | string(255) | **yes** | Non-empty. What an agent picks from the list. Trimmed. |
 | `template` | string | no | The `{placeholder:type}` text, **stored verbatim**. Empty is a legitimate configured state (a name-only placeholder), so it is always returned, as `""`. Cleared with `""`, never `null`. |
 | `neededOnCreation` | boolean | no, default `false` | See *Mandatory templates*. |
