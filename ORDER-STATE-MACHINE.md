@@ -520,10 +520,10 @@ An order in a terminal state is not retrieved from the airline. Its lifecycle is
 now cannot move it. `airOrderRetrieve` serves the stored order instead, whichever mode
 was asked for: no provider request, no write, no event, no log entry.
 
-A client that asked for the airline explicitly (`Ag-OrderRetrieve-Mode: airline`) is
-told so: the stored order comes back with a warning saying it was not retrieved from
-the airline. A client that sent no mode gets the stored order without comment, the
-same as a `cached` retrieve.
+A client that asked for the airline explicitly (`Ag-OrderRetrieve-Mode: source`, or its
+deprecated alias `airline`) is told so: the stored order comes back with a warning
+saying it was not retrieved from the airline. A client that sent no mode gets the
+stored order without comment, the same as a `cached` retrieve.
 
 `PartFlown`, `Blocked` and `Unknown` are not terminal and are still retrieved. That is
 what lets a `Blocked` or `Unknown` order return to the state it held before, terminal
