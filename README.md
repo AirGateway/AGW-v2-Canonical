@@ -208,3 +208,12 @@ calls things, what it is allowed to do to them, and how an agent sees them.
   says, in every surface that mentions it.
 - A remark is **agency text**. No layer reformats, wraps, trims or reorders it, and
   no layer resolves an autofill token [REMARKS.md](REMARKS.md) does not list.
+
+## When a change here merges
+
+A PR to this repository changes the contract the platform is held to, so it merges only once the
+platform does what it says. Every PR names its change in AirGateway/agw-v2-specs with a line in its
+description, `Spec change: <change-id>`, and the required check **implementation-gate** stays pending
+until that change is archived there (which happens after all of its code PRs are merged). Editorial
+PRs that belong to no change carry the label `no-spec-change`. See
+`.github/workflows/implementation-gate.yml`.
