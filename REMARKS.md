@@ -25,7 +25,9 @@ Two things follow, and everything below depends on them:
   A template's line breaks are the PNR's line breaks.
 - **A remark is not a provider field.** Nothing in a remark changes a booking, a price,
   a service or a status. A remark that fails to render is a rendering defect, never a
-  booking failure.
+  booking failure. A provider may receive a copy of the text (see
+  [When a remark reaches the airline](#when-a-remark-reaches-the-airline)); the copy
+  changes none of this.
 
 A remark is distinct from **provider remarks** — free text an airline returns on order
 retrieve. Those are provider output, are never templated, and are presented as warnings.
@@ -329,6 +331,34 @@ the same `label-` prefix. Keys matching nothing are dropped.
 
 Remarks are read and replaced on an order at `GET` / `POST /v2/air/orders/{id}/remarks`.
 **The POST is a full replacement** — the complete object, never a partial.
+
+## When a remark reaches the airline
+
+A remark is stored on the order and returned on every read, whatever the airline does
+with it. Some airlines also accept remarks. For those, and only for those, the platform
+sends a copy:
+
+- **Accepting remarks is a capability of the airline**, configured per provider and off
+  by default. A provider that is not configured to receive remarks is sent none.
+- **The remark travels with the operation that books or pays, never with the write.**
+  `AirOrderCreate` and `AirOrderCreateAndIssue` send the remarks their request carries.
+  `AirOrderIssue` of a held order sends the ones the airline does not have yet, which is
+  how a remark written after the hold arrives. Writing a remark on an order makes no
+  airline call, and a remark written once the order is issued does not reach the airline.
+  Settling a deferred rebook or paying pending items sends none.
+- **One rendered line is one remark at the airline**, in the order rendered, the agency
+  remark's lines before the company remark's. Blank lines are left out; nothing else is
+  trimmed, wrapped or joined.
+- **Each text is sent once.** Airlines add to the remarks they hold; they do not replace
+  them. An unchanged remark MUST NOT be sent again. A remark changed after it was sent is
+  sent in its new form, and the airline then holds both texts.
+- **The platform's copy is the authority.** The airline's remarks are not read back into
+  `agencyRemarks` or `companyRemarks`. Whether a remark was sent is internal and is not
+  part of the wire shape.
+- **It is still not a pricing or ticketing input, and it never moves an order's status.**
+  But it travels inside the booking or issuing request, so an airline that refuses the
+  remark can refuse that request. That is then a failed booking or issue like any other:
+  no transition and no event.
 
 ## Mandatory templates
 
