@@ -108,6 +108,8 @@ calls things, what it is allowed to do to them, and how an agent sees them.
 - The rule: **a remark is the agency's own text, carried on an order.** The platform
   supplies a language and fills in what it already knows; it never decides what a
   remark says and never reformats it. A template's line breaks are the PNR's.
+- A remark **may be copied to an airline that accepts remarks**, with the operation that
+  books or pays for the order, never with the write.
 - The **two kinds** — `agencyRemarks` and `companyRemarks`, at most one of each per
   order, same language and same wire shape, differing only in where the templates come
   from. **Company templates are authored by the agency itself** in Profiles, which is
