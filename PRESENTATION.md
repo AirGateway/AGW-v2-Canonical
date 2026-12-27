@@ -61,6 +61,11 @@ More items will be added here. One item is one row; see *Adding an item*.
   environment's configured base URL. Never a hardcoded host: `sandbox`, staging and
   prod are different origins and a baked-in one is a bug that only shows up in
   production.
+- **A picker is not a surface that shows the item.** A predictive dropdown, or a list whose
+  rows are there to be chosen (attaching an order to a proposal, for example), may name a
+  user, a company or a traveller as plain text: a click there selects the row, and a link
+  inside it would compete with that. The exception covers only the names inside a selectable
+  row. Tables, headers and any other place that shows the item keep the pair.
 - **A missing id renders as absence, not as a broken affordance.** An em dash or
   nothing at all. Never `undefined`, never an anchor whose target is a missing id.
 
