@@ -66,6 +66,9 @@ More items will be added here. One item is one row; see *Adding an item*.
   user, a company or a traveller as plain text: a click there selects the row, and a link
   inside it would compete with that. The exception covers only the names inside a selectable
   row. Tables, headers and any other place that shows the item keep the pair.
+- **Remarks are excluded.** A remark is its own kind of element, defined in
+  [REMARKS.md](REMARKS.md). The rules in this file do not apply to remarks: an id, email or
+  name inside a remark is part of its text and carries no link or hover.
 - **A missing id renders as absence, not as a broken affordance.** An em dash or
   nothing at all. Never `undefined`, never an anchor whose target is a missing id.
 

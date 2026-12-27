@@ -468,14 +468,6 @@ v2 supports neither the implicit form nor its positional rule, and does support
 multi-line blocks. Templates relying on the implicit loop MUST be rewritten with explicit
 `{{#passengers}}` delimiters.
 
-### The company template hint contradicts the rendering contract
-
-BookingPad v2's company-remark form tells the agent that a line starting with `#` is
-"a note agents see but the airline does not". The renderer keeps comment lines verbatim
-in `output`, and its test asserts exactly that. **The rendering contract is correct and
-the hint is wrong**; the hint is to be corrected to say the note is sent with the remark.
-Until it is, agents may be writing internal notes they believe are private.
-
 ### v1's fixed separator between the two kinds
 
 v1 concatenates both kinds into one string separated by a literal
