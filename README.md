@@ -1,13 +1,16 @@
 # AGW Platform — Canonical Specs
 
-This repository holds the **single source of truth** for five platform-wide
+This repository holds the **single source of truth** for seven platform-wide
 contracts: order **states, workflows, and events**, proposal **statuses and
 transitions**, the **traveller and company profiles** an agency curates, the
-**identifier policy** governing every id the API returns, and the **namespace
-and naming policy** governing what the API calls things in the first place.
+**remark template language** an agency writes its own PNR lines in, the
+**identifier policy** governing every id the API returns, the **namespace
+and naming policy** governing what the API calls things in the first place, and
+the **presentation policy** governing how a front end puts an item in front of an
+agent.
 
 Each spec is normative on its own terms. Together they define what the platform
-calls things and what it is allowed to do to them.
+calls things, what it is allowed to do to them, and how an agent sees them.
 
 ## [ORDER-STATE-MACHINE.md](ORDER-STATE-MACHINE.md) — order lifecycle
 
@@ -15,6 +18,10 @@ calls things and what it is allowed to do to them.
   statuses, transitional `PartFlown`, and the recoverable `Blocked`/`Unknown`).
 - The **Workflows → Transitions → Events** contract table — the exhaustive,
   normative list of valid `(from, to)` pairs and the event each one emits.
+- **One diagram per workflow**, not a single aggregate: each drawing carries the
+  starting status, the request sequence that fulfils the workflow, the resulting
+  status, and the one event emitted — plus separate drawings for the detection
+  transitions and the inbound callback.
 - The **naming convention**: workflows are `PascalCase` (`AirOrderCreate`),
   requests are `camelCase` (`airOrderCreate`). Because a workflow is named after
   its terminating request, case is the only thing that tells them apart — and it
@@ -44,13 +51,29 @@ calls things and what it is allowed to do to them.
 - **`Pending` means two different things** — proposal `Pending` (the agency owes
   a move) and order `Pending` (held with the airline). The overlap is deliberate
   and the disambiguation rules are normative.
-- **Send is its own operation.** Attaching an order does not send a proposal,
-  which is what makes `Pending` → `Sent` (resend) meaningful.
+- **Send is its own operation.** Attaching an option does not send a proposal,
+  which is what makes resending from `Sent` and `Pending` meaningful.
 - The **6 option statuses**, and why a proposal may carry **more than one**
   `Approved` option.
 - **Three vocabularies meet on a proposal** and must never be mixed: the
   proposal's seven statuses, an option's six, and each backing order's own.
   `Expired` and `Pending` exist in more than one and mean different things.
+- **The trail is a thread and a feed.** `TravellerMessaged` / `AgencyMessaged` are
+  the two halves of the conversation — there is no separate messages resource — and
+  **activity** is the same entries aggregated across every proposal, newest first,
+  flagged seen or unread. Seen is the **agency's, not each agent's**, held as a
+  watermark on the entry **id** and never on a timestamp, and moved only by an
+  explicit acknowledge — never by reading.
+- **The trail records who initiated the work.** Five actors — `Agent`, `Traveller`,
+  `Admin`, `Task` and `System` — where anything an agw-tasks automation does is a
+  `Task` entry (labelled `AGW Tasks`, naming the task, carrying no actor id) and
+  `System` (`AGW System`) is the platform's own act alone.
+- **Two kinds of option**: a held **order option**, or an **offer option** stored as
+  a replay record and reshopped each time it is shown. The traveller decides
+  (approve, reject, comment); the **proposals robot** books, issues and releases.
+- **Traveller access by email and magic link**: three traveller emails, a link scoped
+  to one proposal and revoked when the traveller's email changes, opening the
+  travellers web app.
 
 ## [PROFILES.md](PROFILES.md) — traveller and company profiles
 
@@ -80,11 +103,39 @@ calls things and what it is allowed to do to them.
 - The **namespace decision**: profiles live under `/v2/profiles`, outside
   `air`, because no airline is involved in creating one.
 
+## [REMARKS.md](REMARKS.md) — the remark template language
+
+- The rule: **a remark is the agency's own text, carried on an order.** The platform
+  supplies a language and fills in what it already knows; it never decides what a
+  remark says and never reformats it. A template's line breaks are the PNR's.
+- The **two kinds** — `agencyRemarks` and `companyRemarks`, at most one of each per
+  order, same language and same wire shape, differing only in where the templates come
+  from. **Company templates are authored by the agency itself** in Profiles, which is
+  why the grammar is normative and deliberately small.
+- The **closed type set** (`str`, `int`, `float`, `list`, and the bare label) and the
+  **closed autofill token set** — `origin`, `destination`, `travelerReference`,
+  `number`, and **no others**. Adding one is a spec change.
+- **`float` arity is the discriminator**: `float(2)` is two decimal places,
+  `float(2,5)` is a length range. Deliberate, and not to be harmonised away.
+- The **rendering contract**, five exhaustive rules — and the one that matters:
+  **the line is the unit, not the field.** A field line renders only if *every* field
+  on it is filled, so `?` and a bare field behave identically and only `!` changes
+  anything, by gating the save.
+- **A `#` comment line is exported**, not hidden from the provider. The BookingPad
+  hint that says otherwise is tracked as non-conformance.
+- **`template` is captured when the agent fills it**, never re-resolved from the live
+  template list, and `variables` keys are rehydration hints matched exactly then
+  positionally — not identity.
+- **Known non-conformance** — the ten BookingPad v1 autofill tokens v2 silently turns
+  into hand-typed text fields, v1's implicit passenger loop, and v1's literal
+  `#------- CORPORATE REMARKS --------` separator.
+
 ## [IDS.md](IDS.md) — the AGW ID policy
 
 - The rule: **mint handles, pass through real-world identifiers.** Provider
   handles (offer, segment, passenger, seat, service refs) are never exposed
-  raw; PNRs, ticket numbers, and airline/airport codes are returned verbatim.
+  raw; PNRs and airline/airport codes are returned verbatim, and ticket numbers as 13
+  digits without a separator.
 - The **three kinds of id** — *issued* (`AGW` order ids), *derived*
   (`prefix + UUIDv5`, deterministic and recomputable), and *passed through*.
 - The **five-stage lifecycle** from provider values in the requester, through
@@ -120,6 +171,28 @@ calls things and what it is allowed to do to them.
   is.
 - **Known non-conformance** — deliberate, tracked exceptions, never precedent.
 
+## [PRESENTATION.md](PRESENTATION.md) — how a front end shows an item
+
+- The rule: **an item is presented as a pair** — the identifier it is known by, plus
+  one navigation affordance. A **link** where the item has a page of its own, a
+  **hover** where it has an identity worth revealing but nowhere to go. Never one
+  without the other.
+- The **table**: an **order** shows its AGW order id and links to `/orders/:orderId`
+  in BookingPad; a **user** shows its AGW user id and reveals the person on hover; a
+  **proposal** shows its proposal id and links to `/proposals/:proposalId`. The table
+  is deliberately open — more items are expected.
+- The practice rules that follow: the id **is** the visible text and stays copyable,
+  a link is a **real anchor** (⌘-click and "copy link address" must work), a link is
+  **unconditional**, a hover must also reach the accessible name because touch and
+  keyboard have no hover, and the pair does not change between list, detail and
+  dialog.
+- **Adding an item**: one row, the affordance picked from what exists today, spec and
+  front end in the same PR.
+- The **layer contract** binding BookingPad web, the Expo app and the traveller app
+  to the same pairs — and forbidding a front end from prettifying an id to show it.
+- **Known non-conformance** — today a user's hover shows an **email**, because no
+  agent has a name anywhere on the platform.
+
 ## Rules of engagement
 
 - All platform layers MUST conform to the exact names, namespaces, transitions,
@@ -132,3 +205,7 @@ calls things and what it is allowed to do to them.
   lifecycle spec supersedes the retired skill `agw-v2-order-status-lifecycle`.
 - The order and proposal machines are **independent**. Read them together for
   display; never let one drive the other.
+- A screen that shows an item shows it the way [PRESENTATION.md](PRESENTATION.md)
+  says, in every surface that mentions it.
+- A remark is **agency text**. No layer reformats, wraps, trims or reorders it, and
+  no layer resolves an autofill token [REMARKS.md](REMARKS.md) does not list.

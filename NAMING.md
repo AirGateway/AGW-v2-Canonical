@@ -25,7 +25,7 @@ namespace**. Today that is:
 | `/v2/air` | shopping, offers, orders, order servicing | an airline is party to every one |
 | `/v2/proposals` | proposals and the options attached to them | a container an agent fills; no airline is party to raising one |
 | `/v2/profiles` | travellers, companies | a roster the agency curates; no airline is involved in creating one |
-| `/v2/agency` | the agency's own agents, presets, remark templates | agency configuration; identical whoever the provider is |
+| `/v2/agency` | the agency's own agents, presets, the agency's remark templates | agency configuration; identical whoever the provider is. A *company's* remark templates are attached to the company and live under `/v2/profiles/companies/{id}/remarks` — see [PROFILES.md](PROFILES.md) |
 
 ### A container is named for the container, not for what is put inside it
 
@@ -52,13 +52,13 @@ is no, it does not go under `air`.
 The rule is not new; it is being written down. The platform already moved two surfaces out
 of `air` for exactly this reason, and the spec still carries the reasoning:
 
-- `GET /v2/air/agency/agents` is `deprecated: true`, replaced by `GET /v2/agency/agents`,
+- `GET /v2/air/agency/agents` was replaced by `GET /v2/agency/agents` and has been removed,
   because *"an agency's roster is not air content: it does not vary by provider, offer or
   order, so it moved out of the Air namespace."*
 - [PROFILES.md](PROFILES.md) records the same call: *"profiles live under `/v2/profiles`,
   outside `air`, because no airline is involved in creating one."*
 
-Proposals are the outlier that never got the treatment. They are being brought into line.
+Proposals were the outlier. They now live under `/v2/proposals`, and the `/v2/air/proposals` paths are gone.
 
 ## Operation naming
 
@@ -75,9 +75,17 @@ Proposals are the outlier that never got the treatment. They are being brought i
   `proposalOfferOption`. The verb-last order is what keeps every operation on a resource
   sorting together in the docs, and it is why `profileTravellerCreate` reads the way it
   does.
+- **A sub-resource of the collection takes the same shape as one of an item.** It hangs
+  off the collection path rather than off `{id}`, and nothing else about the rule changes:
+  `GET /v2/proposals/activity` → `proposalActivityList`,
+  `POST /v2/proposals/activity/acknowledge` → `proposalActivityAcknowledge`. Note what the
+  verb-last rule buys here — `proposalActivityList` sorts beside `proposalActivityAcknowledge`
+  and both sort under `proposal`, which is exactly the grouping the docs need. A collection
+  sub-resource is also why a static segment may sit where an id could: ids are prefixed
+  (`PRP…`, see [IDS.md](IDS.md)), so `activity` can never be mistaken for one.
 - **Verbs are the CRUD set where the operation is CRUD** — `Create`, `List`, `Retrieve`,
   `Update`, `Delete` — and the domain's own word where it is not: `Accept`, `Decline`,
-  `Assign`, `Confirm`, `Withdraw`, `Discard`.
+  `Assign`, `Confirm`, `Withdraw`, `Discard`, `Acknowledge`.
 
 ## Schema naming
 
@@ -121,7 +129,4 @@ deploys follow the API deploy in the same window.
 Deliberate, tracked exceptions. These are to be closed, and are **never** precedent for
 new surfaces.
 
-| Surface | Non-conformance | Status |
-|---|---|---|
-| `GET /v2/air/agency/agents` (`airAgencyAgents`) | agency roster under `air` | `deprecated: true`, replaced by `agencyAgentList`; to be removed |
-| `/v2/air/proposals*` (`airProposal*`) | container named after its contents | being renamed to `/v2/proposals*` / `proposal*`; nothing in production, so no alias is kept |
+None at the moment.

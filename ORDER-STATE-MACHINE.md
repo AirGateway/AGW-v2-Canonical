@@ -58,69 +58,346 @@ one event), discovered by an `airOrderRetrieve`. PascalCase marks canonical-laye
 concepts; camelCase is reserved for things you actually call in the API Requester, and
 `AirOrderIssueExternal` is never called.
 
-## Diagram
+## Diagrams — one per workflow
+
+The lifecycle is drawn **one workflow at a time**. A single aggregate diagram forces the
+reader to assemble a workflow from edges scattered across it; each diagram below is the
+whole truth about one workflow and nothing else — the status it must start from, the API
+Requester request sequence that fulfils it, the status it lands on, and the one event it
+emits.
+
+These diagrams are the two normative tables ([§ Workflows → Transitions → Events](#workflows--transitions--events)
+and [§ Workflow ↔ request catalogue](#workflow--request-catalogue)) drawn. Every row in
+both tables links to the drawing for its workflow or trigger, and every drawing below is
+reachable from the row that defines it. Where a diagram and a table disagree, the table
+wins.
+
+Shapes carry meaning and are identical in every diagram:
+
+| Shape | Meaning |
+|---|---|
+| Rounded — `([Issued])` | A canonical order status |
+| Rectangle — `[airOrderReshop]` | An API Requester request (camelCase) |
+| Framed — `[[airOrderRebook]]` | The **terminating** request — the one the workflow is named after |
+| Dashed edge | An optional request, a side effect, or a no-op |
+| Label on the edge into a status | The canonical event emitted |
+
+Nothing moves until the terminating request returns OK. An incomplete or failed
+sequence leaves the order exactly where it was — no transition, no event (see
+§ The binding rule).
+
+### Entry points
+
+Two workflows, and only these two, create an order.
+
+#### `AirOrderCreate`
 
 ```mermaid
 ---
-title: AirGateway Order Status State Machine
+title: "AirOrderCreate — start → Pending"
 ---
-stateDiagram-v2
-    direction LR
-
-    [*] --> Pending: AirOrderCreate
-    [*] --> Issued: AirOrderCreateAndIssue
-
-    Pending --> Cancelled: AirOrderCancel
-    Pending --> Issued: AirOrderIssue
-    Pending --> Issued: AirOrderIssueExternal (issued airline-side, via airOrderRetrieve)
-    Pending --> Expired: airOrderRetrieve (payment TTL lapsed)
-
-    Issued --> Voided: AirOrderVoid
-    Issued --> Refunded: AirOrderRefund
-    Issued --> Pending: AirOrderRebook
-    Issued --> Issued: AirOrderRebookAndIssue
-    Issued --> Issued: AirOrderSplit
-
-    Issued --> AllFlown: airOrderRetrieve (all coupons flown)
-    Issued --> AllNoShow: airOrderRetrieve (all coupons no_show)
-    Issued --> SomeFlown: airOrderRetrieve (all coupons settled, mixed outcome)
-    Issued --> PartFlown: airOrderRetrieve (some coupons settled, some still open)
-
-    %% ALL detection states are surfaced by airOrderRetrieve; Blocked & Unknown from ANY state
-    Pending --> Blocked: airOrderRetrieve
-    Pending --> Unknown: airOrderRetrieve
-    Issued  --> Blocked: airOrderRetrieve
-    Issued  --> Unknown: airOrderRetrieve
-
-    %% Blocked / Unknown are NOT terminal - they may return to the prior state
-    Blocked --> Issued: airOrderRetrieve (recovered - returns to PRIOR state)
-    Unknown --> Issued: airOrderRetrieve (recovered - returns to PRIOR state)
-
-    note right of Blocked
-        EVERY detection transition (Expired, IssueExternal, AllFlown,
-        PartFlown, SomeFlown, AllNoShow, Blocked, Unknown, and
-        Blocked/Unknown recovery) is discovered by an airOrderRetrieve
-        call to the airline API - never invoked as a workflow.
-        Blocked and Unknown are reachable from ANY state and are NOT
-        terminal: both can stem from a temporary error, so they return
-        to the exact state held before entering them (drawn to Issued
-        only for readability).
-        airOrderChangeNotif is an inbound callback that touches NO state.
-    end note
-
-    %% PartFlown is transitional (never terminal): it advances as remaining coupons settle
-    PartFlown --> AllFlown: airOrderRetrieve (remaining coupons flown)
-    PartFlown --> AllNoShow: airOrderRetrieve (remaining coupons no_show)
-    PartFlown --> SomeFlown: airOrderRetrieve (all coupons settled, mixed outcome)
-
-    Cancelled --> [*]
-    Expired   --> [*]
-    Voided    --> [*]
-    Refunded  --> [*]
-    AllFlown  --> [*]
-    AllNoShow --> [*]
-    SomeFlown --> [*]
+flowchart LR
+    S(["start"]) --> A["airShopping"] --> B["airOfferConfirm"]
+    B -. optional .-> O["airSeatAvailability<br/>airServiceList"]
+    O -.-> C
+    B --> C[["airOrderCreate"]]
+    C -- AirOrderCreated --> T(["Pending"])
 ```
+
+The order is created but not issued; it now sits against the airline's payment time
+limit.
+
+#### `AirOrderCreateAndIssue`
+
+```mermaid
+---
+title: "AirOrderCreateAndIssue — start → Issued"
+---
+flowchart LR
+    S(["start"]) --> A["airShopping"] --> B["airOfferConfirm"]
+    B -. optional .-> O["airSeatAvailability<br/>airServiceList"]
+    O -.-> C
+    B --> C[["airOrderCreateAndIssue<br/>carries form of payment"]]
+    C -- AirOrderIssued --> T(["Issued"])
+```
+
+Technically the same path as `AirOrderCreate`; the terminating request carries a form of
+payment, which issues the order immediately and skips `Pending` altogether.
+
+### Issuing a pending order
+
+#### `AirOrderIssue`
+
+```mermaid
+---
+title: "AirOrderIssue — Pending → Issued"
+---
+flowchart LR
+    S(["Pending"]) -. optional .-> R["airOrderReprice"]
+    R -.-> I
+    S --> I[["airOrderIssue"]]
+    I -- AirOrderIssued --> T(["Issued"])
+```
+
+### Ending the order
+
+#### `AirOrderCancel`
+
+```mermaid
+---
+title: "AirOrderCancel — Pending → Cancelled, or Issued → Cancelled to a voucher"
+---
+flowchart LR
+    S(["Pending"]) --> C[["airOrderCancel"]]
+    I(["Issued"]) --> V[["airOrderCancel<br/>value kept as a voucher"]]
+    C -- AirOrderCancelled --> T(["Cancelled<br/>terminal"])
+    V -- AirOrderCancelled --> T
+```
+
+Cancellation applies to an order that was never issued, and to an issued order cancelled
+**to a voucher**: the airline keeps the order's value as credit for the traveller instead
+of refunding it. Both emit `AirOrderCancelled`; the voucher is recorded as the event's
+transaction type, which is what tells the two apart. Any other issued order is ended by
+`AirOrderVoid` or `AirOrderRefund`, never by `AirOrderCancel`.
+
+#### `AirOrderVoid`
+
+```mermaid
+---
+title: "AirOrderVoid — Issued → Voided"
+---
+flowchart LR
+    S(["Issued"]) --> A["airOrderVoidCheck"] --> B[["airOrderVoid"]]
+    B -- AirOrderVoided --> T(["Voided<br/>terminal"])
+```
+
+Both requests are required: if `airOrderVoidCheck` does not clear, the workflow does not
+complete and the order stays `Issued`.
+
+#### `AirOrderRefund`
+
+```mermaid
+---
+title: "AirOrderRefund — Issued → Refunded"
+---
+flowchart LR
+    S(["Issued"]) --> A["airOrderRefundQuote"] --> B[["airOrderRefund"]]
+    B -- AirOrderRefunded --> T(["Refunded<br/>terminal"])
+```
+
+### Rebooking
+
+#### `AirOrderRebook`
+
+```mermaid
+---
+title: "AirOrderRebook — Issued → Pending"
+---
+flowchart LR
+    S(["Issued"]) --> A["airOrderReshop"] --> B["airOrderReshopConfirm"] --> C[["airOrderRebook"]]
+    C -- AirOrderRebooked --> T(["Pending"])
+```
+
+Rebooking without payment sends the order **backwards** to `Pending`, where it is subject
+to a payment time limit again and must be issued by `AirOrderIssue`.
+
+#### `AirOrderRebookAndIssue`
+
+```mermaid
+---
+title: "AirOrderRebookAndIssue — Issued → Issued"
+---
+flowchart LR
+    S(["Issued"]) --> A["airOrderReshop"] --> B["airOrderReshopConfirm"] --> C[["airOrderRebookAndIssue"]]
+    C -- AirOrderReissued --> T(["Issued"])
+```
+
+Same first two requests as `AirOrderRebook`; the terminating request reissues in place,
+so the order never leaves `Issued` and the event is `AirOrderReissued`, not
+`AirOrderRebooked`.
+
+### Structural
+
+#### `AirOrderSplit`
+
+```mermaid
+---
+title: "AirOrderSplit — Issued → Issued, plus a new Issued order"
+---
+flowchart LR
+    S(["Issued<br/>source order"]) --> A[["airOrderSplit"]]
+    A -- AirOrderSplit --> T(["Issued<br/>source order, status unchanged"])
+    A -. "side effect: new PNR, new AGW id" .-> N(["Issued<br/>new order"])
+```
+
+The dashed edge is the one thing a pure state diagram cannot express: the split creates a
+**second order**, already `Issued`. The source order's own status does not move, which is
+why the canonical transition is a self-transition on `Issued`.
+
+### Servicing
+
+Four workflows that change what the order contains without changing its status. Each
+still emits exactly one event.
+
+#### `AirOrderAddServices`
+
+```mermaid
+---
+title: "AirOrderAddServices — Issued → Issued (no status change)"
+---
+flowchart LR
+    S(["Issued"]) --> A["airOrderServiceList"] --> B[["airOrderAddServices"]]
+    B -- AirOrderServicesAdded --> T(["Issued<br/>status unchanged"])
+```
+
+#### `AirOrderAddSeats`
+
+```mermaid
+---
+title: "AirOrderAddSeats — Issued → Issued (no status change)"
+---
+flowchart LR
+    S(["Issued"]) --> A["airOrderSeatList"] --> B[["airOrderAddSeats"]]
+    B -- AirOrderSeatsAdded --> T(["Issued<br/>status unchanged"])
+```
+
+#### `AirOrderRemoveServices`
+
+```mermaid
+---
+title: "AirOrderRemoveServices — Issued → Issued (no status change)"
+---
+flowchart LR
+    S(["Issued"]) --> B[["airOrderRemoveServices"]]
+    B -- AirOrderServicesRemoved --> T(["Issued<br/>status unchanged"])
+```
+
+#### `AirOrderRemoveSeats`
+
+```mermaid
+---
+title: "AirOrderRemoveSeats — Issued → Issued (no status change)"
+---
+flowchart LR
+    S(["Issued"]) --> B[["airOrderRemoveSeats"]]
+    B -- AirOrderSeatsRemoved --> T(["Issued<br/>status unchanged"])
+```
+
+Removal needs no listing request: what is already on the order is known.
+
+### Detection — not workflows
+
+Nothing below is invoked as a workflow. Every transition here is **discovered** by an
+`airOrderRetrieve` against the airline (Rule 8), so `airOrderRetrieve` is drawn as the
+request in each of them.
+
+#### `airOrderRetrieve` against a `Pending` order
+
+```mermaid
+---
+title: "Detection on Pending — external issuance, expiry and cancellation"
+---
+flowchart LR
+    S(["Pending"]) --> R["airOrderRetrieve"]
+    R -- "AirOrderIssuedExternal<br/>issued airline-side, outside the platform" --> A(["Issued"])
+    R -- "AirOrderExpired<br/>payment time limit lapsed" --> B(["Expired<br/>terminal"])
+    R -- "AirOrderCancelled<br/>cancelled airline-side" --> C(["Cancelled<br/>terminal"])
+    R -. "no change: no transition, no event" .-> S
+```
+
+`AirOrderIssueExternal` is the PascalCase name of the top transition. It is a *named
+detection transition*, never a workflow — nobody calls it; it exists so Rule 8 has an
+explicit `(Pending, Issued)` row. Only `Pending` can expire. A hold the airline has already
+cancelled becomes `Cancelled`, with the same event an `AirOrderCancel` emits.
+
+#### `airOrderRetrieve` against an `Issued` order — voided or refunded
+
+```mermaid
+---
+title: "Detection on Issued — voided or refunded airline-side"
+---
+flowchart LR
+    S(["Issued"]) --> R["airOrderRetrieve"]
+    R -- "AirOrderVoided<br/>voided airline-side" --> A(["Voided<br/>terminal"])
+    R -- "AirOrderRefunded<br/>refunded airline-side" --> B(["Refunded<br/>terminal"])
+```
+
+The airline, or someone working in its own system, ended the order without the platform.
+
+#### `airOrderRetrieve` against an `Issued` order — cancelled
+
+```mermaid
+---
+title: "Detection on Issued — cancelled airline-side"
+---
+flowchart LR
+    S(["Issued"]) --> R["airOrderRetrieve"]
+    R -- "AirOrderCancelled<br/>the airline states that it cancelled the order" --> A(["Cancelled<br/>terminal"])
+    R -. "not found, empty, timed out or unclear: stays Issued" .-> S
+```
+
+Only the airline's own statement is evidence: it reports the order as cancelled, reports
+every item on it as cancelled, or answers with an error it uses only for a cancelled
+booking. When it states that the tickets were voided or refunded, the order becomes
+`Voided` or `Refunded` instead.
+
+#### `airOrderRetrieve` against an `Issued` order — flown states
+
+```mermaid
+---
+title: "Detection on Issued — coupon-derived flown states"
+---
+flowchart LR
+    S(["Issued"]) --> R["airOrderRetrieve<br/>evaluate the coupon set"]
+    R -. "no coupon settled: stays Issued" .-> S
+    R -- "AirOrderAllFlown<br/>every coupon flown" --> A(["AllFlown<br/>terminal EXIT"])
+    R -- "AirOrderAllNoShow<br/>every coupon no_show" --> B(["AllNoShow<br/>terminal EXIT"])
+    R -- "AirOrderSomeFlown<br/>all settled, mixed outcome" --> C(["SomeFlown<br/>terminal EXIT"])
+    R -- "AirOrderPartFlown<br/>some settled, one or more still open" --> D(["PartFlown<br/>transitional, never terminal"])
+    D --> R2["airOrderRetrieve<br/>re-evaluate as coupons resolve"]
+    R2 -- AirOrderAllFlown --> A
+    R2 -- AirOrderAllNoShow --> B
+    R2 -- AirOrderSomeFlown --> C
+```
+
+The three EXIT statuses are valid only when **every** coupon has settled. `PartFlown` is
+the shape of "not yet": it is re-evaluated on each `airOrderRetrieve` and always ends on
+one of the three.
+
+#### `airOrderRetrieve` reporting `Blocked` or `Unknown`
+
+```mermaid
+---
+title: "Detection from any status — Blocked, Unknown, and recovery"
+---
+flowchart LR
+    S(["any status<br/>terminal ones included"]) --> R["airOrderRetrieve"]
+    R -- "AirOrderBlocked<br/>airline reports the order blocked" --> B(["Blocked"])
+    R -- "AirOrderUnknown<br/>response does not map to a known status" --> U(["Unknown"])
+    B --> R2["airOrderRetrieve"]
+    U --> R3["airOrderRetrieve"]
+    R2 -- "AirOrderUnblocked<br/>block cleared" --> P(["the prior status,<br/>restored exactly"])
+    R3 -- "AirOrderRecovered<br/>status mappable again" --> P
+```
+
+Both statuses are universal and non-terminal: either can stem from a temporary error, so
+the prior status MUST be persisted on entry and is the only status recovery may restore.
+
+### Inbound
+
+#### `airOrderChangeNotif`
+
+```mermaid
+---
+title: "airOrderChangeNotif — inbound callback, no status change"
+---
+flowchart LR
+    S(["any non-terminal status"]) --> N["airOrderChangeNotif<br/>pushed by the airline, carries a TYPE"]
+    N -- "AirOrderChangeNotified<br/>carries the same TYPE" --> T(["the same status,<br/>untouched"])
+```
+
+The only trigger in the platform that emits an event without touching the state machine.
+Its `TYPE` enum is below.
 
 ## States
 
@@ -134,10 +411,10 @@ coupon-level validation is what makes them terminal.
 |---|---|---|
 | `Pending` | Entry / active | Order created but not yet issued. Awaiting ticketing/payment within the time limit. |
 | `Issued` | Active | Order issued and held by the airline. The main operational state and central hub. |
-| `Cancelled` | Terminal | Order cancelled before issuance via `AirOrderCancel`. |
+| `Cancelled` | Terminal | Order cancelled via `AirOrderCancel`: before issuance, or after it to a voucher (the airline keeps the value as credit). An order cancelled airline-side, held or issued, is surfaced via `airOrderRetrieve`. |
 | `Expired` | Terminal | Payment time limit lapsed while `Pending`. Time-driven, airline-side; surfaced via `airOrderRetrieve`. |
-| `Voided` | Terminal | Issued order voided via `AirOrderVoid`. |
-| `Refunded` | Terminal | Issued order refunded via `AirOrderRefund`. |
+| `Voided` | Terminal | Issued order voided via `AirOrderVoid`, or airline-side and surfaced via `airOrderRetrieve`. |
+| `Refunded` | Terminal | Issued order refunded via `AirOrderRefund`, or airline-side and surfaced via `airOrderRetrieve`. |
 | `AllFlown` | Terminal (EXIT) | Every coupon resolved to `flown`. Derived, terminal. |
 | `SomeFlown` | Terminal (EXIT) | Every coupon settled, with a **mixed** outcome (some `flown`, some `no_show`). Derived, terminal. |
 | `AllNoShow` | Terminal (EXIT) | Every coupon resolved to `no_show`. Derived, terminal. |
@@ -151,37 +428,46 @@ The authoritative contract. Each row binds a **trigger** to a **transition** and
 **event** it emits. The **Direction** column distinguishes the three kinds of trigger:
 *outbound* (workflows we invoke against the airline), *detection* (airline-side
 outcomes surfaced via `airOrderRetrieve` — **every** detection transition is discovered by an `airOrderRetrieve`, not only `Blocked`/`Unknown`), and *inbound* (callbacks the airline pushes to us).
+Each trigger links to [its diagram](#diagrams--one-per-workflow).
 
 | Workflow / trigger | Direction | From → To | Emitted event |
 |---|---|---|---|
-| `AirOrderCreate` | outbound | start → `Pending` | `AirOrderCreated` |
-| `AirOrderCreateAndIssue` | outbound | start → `Issued` | `AirOrderIssued` |
-| `AirOrderIssue` | outbound | `Pending` → `Issued` | `AirOrderIssued` |
-| `AirOrderCancel` | outbound | `Pending` → `Cancelled` | `AirOrderCancelled` |
-| `AirOrderVoid` | outbound | `Issued` → `Voided` | `AirOrderVoided` |
-| `AirOrderRefund` | outbound | `Issued` → `Refunded` | `AirOrderRefunded` |
-| `AirOrderRebook` | outbound | `Issued` → `Pending` | `AirOrderRebooked` |
-| `AirOrderRebookAndIssue` | outbound | `Issued` → `Issued` | `AirOrderReissued` |
-| `AirOrderSplit` | outbound | `Issued` → `Issued` (+ new order in `Issued`) | `AirOrderSplit` |
-| `AirOrderIssueExternal` — `airOrderRetrieve` (order issued airline-side, outside the platform) | detection | `Pending` → `Issued` | `AirOrderIssuedExternal` |
-| `airOrderRetrieve` (payment time limit lapsed) | detection | `Pending` → `Expired` | `AirOrderExpired` |
-| `airOrderRetrieve` (all coupons flown) | detection | `Issued` → `AllFlown` | `AirOrderAllFlown` |
-| `airOrderRetrieve` (some coupons settled, some still open) | detection | `Issued` → `PartFlown` | `AirOrderPartFlown` |
-| `airOrderRetrieve` (all coupons settled, mixed outcome) | detection | `Issued` → `SomeFlown` | `AirOrderSomeFlown` |
-| `airOrderRetrieve` (all coupons no_show, itinerary elapsed) | detection | `Issued` → `AllNoShow` | `AirOrderAllNoShow` |
-| `airOrderRetrieve` (remaining coupons flown) | detection | `PartFlown` → `AllFlown` | `AirOrderAllFlown` |
-| `airOrderRetrieve` (all coupons settled, mixed outcome) | detection | `PartFlown` → `SomeFlown` | `AirOrderSomeFlown` |
-| `airOrderRetrieve` (remaining coupons no_show) | detection | `PartFlown` → `AllNoShow` | `AirOrderAllNoShow` |
-| `airOrderRetrieve` (airline reports blocked) | detection | *any* → `Blocked` | `AirOrderBlocked` |
-| `airOrderRetrieve` (response unmappable) | detection | *any* → `Unknown` | `AirOrderUnknown` |
-| `airOrderRetrieve` (block cleared / temporary error resolved) | detection | `Blocked` → *prior state* | `AirOrderUnblocked` |
-| `airOrderRetrieve` (state mappable again / temporary error resolved) | detection | `Unknown` → *prior state* | `AirOrderRecovered` |
+| [`AirOrderCreate`](#airordercreate) | outbound | start → `Pending` | `AirOrderCreated` |
+| [`AirOrderCreateAndIssue`](#airordercreateandissue) | outbound | start → `Issued` | `AirOrderIssued` |
+| [`AirOrderIssue`](#airorderissue) | outbound | `Pending` → `Issued` | `AirOrderIssued` |
+| [`AirOrderCancel`](#airordercancel) | outbound | `Pending` → `Cancelled` | `AirOrderCancelled` |
+| [`AirOrderCancel`](#airordercancel) (to a voucher) | outbound | `Issued` → `Cancelled` | `AirOrderCancelled` (transaction type voucher) |
+| [`AirOrderVoid`](#airordervoid) | outbound | `Issued` → `Voided` | `AirOrderVoided` |
+| [`AirOrderRefund`](#airorderrefund) | outbound | `Issued` → `Refunded` | `AirOrderRefunded` |
+| [`AirOrderRebook`](#airorderrebook) | outbound | `Issued` → `Pending` | `AirOrderRebooked` |
+| [`AirOrderRebookAndIssue`](#airorderrebookandissue) | outbound | `Issued` → `Issued` | `AirOrderReissued` |
+| [`AirOrderSplit`](#airordersplit) | outbound | `Issued` → `Issued` (+ new order in `Issued`) | `AirOrderSplit` |
+| [`AirOrderIssueExternal`](#airorderretrieve-against-a-pending-order) — `airOrderRetrieve` (order issued airline-side, outside the platform) | detection | `Pending` → `Issued` | `AirOrderIssuedExternal` |
+| [`airOrderRetrieve`](#airorderretrieve-against-a-pending-order) (payment time limit lapsed) | detection | `Pending` → `Expired` | `AirOrderExpired` |
+| [`airOrderRetrieve`](#airorderretrieve-against-a-pending-order) (hold cancelled airline-side) | detection | `Pending` → `Cancelled` | `AirOrderCancelled` |
+| [`airOrderRetrieve`](#airorderretrieve-against-an-issued-order--voided-or-refunded) (order voided airline-side) | detection | `Issued` → `Voided` | `AirOrderVoided` |
+| [`airOrderRetrieve`](#airorderretrieve-against-an-issued-order--voided-or-refunded) (order refunded airline-side) | detection | `Issued` → `Refunded` | `AirOrderRefunded` |
+| [`airOrderRetrieve`](#airorderretrieve-against-an-issued-order--cancelled) (order cancelled airline-side) | detection | `Issued` → `Cancelled` | `AirOrderCancelled` |
+| [`airOrderRetrieve`](#airorderretrieve-against-an-issued-order--flown-states) (all coupons flown) | detection | `Issued` → `AllFlown` | `AirOrderAllFlown` |
+| [`airOrderRetrieve`](#airorderretrieve-against-an-issued-order--flown-states) (some coupons settled, some still open) | detection | `Issued` → `PartFlown` | `AirOrderPartFlown` |
+| [`airOrderRetrieve`](#airorderretrieve-against-an-issued-order--flown-states) (all coupons settled, mixed outcome) | detection | `Issued` → `SomeFlown` | `AirOrderSomeFlown` |
+| [`airOrderRetrieve`](#airorderretrieve-against-an-issued-order--flown-states) (all coupons no_show, itinerary elapsed) | detection | `Issued` → `AllNoShow` | `AirOrderAllNoShow` |
+| [`airOrderRetrieve`](#airorderretrieve-against-an-issued-order--flown-states) (remaining coupons flown) | detection | `PartFlown` → `AllFlown` | `AirOrderAllFlown` |
+| [`airOrderRetrieve`](#airorderretrieve-against-an-issued-order--flown-states) (all coupons settled, mixed outcome) | detection | `PartFlown` → `SomeFlown` | `AirOrderSomeFlown` |
+| [`airOrderRetrieve`](#airorderretrieve-against-an-issued-order--flown-states) (remaining coupons no_show) | detection | `PartFlown` → `AllNoShow` | `AirOrderAllNoShow` |
+| [`airOrderRetrieve`](#airorderretrieve-reporting-blocked-or-unknown) (airline reports blocked) | detection | *any* → `Blocked` | `AirOrderBlocked` |
+| [`airOrderRetrieve`](#airorderretrieve-reporting-blocked-or-unknown) (response unmappable) | detection | *any* → `Unknown` | `AirOrderUnknown` |
+| [`airOrderRetrieve`](#airorderretrieve-reporting-blocked-or-unknown) (block cleared / temporary error resolved) | detection | `Blocked` → *prior state* | `AirOrderUnblocked` |
+| [`airOrderRetrieve`](#airorderretrieve-reporting-blocked-or-unknown) (state mappable again / temporary error resolved) | detection | `Unknown` → *prior state* | `AirOrderRecovered` |
+| `airOrderRetrieve` (airline changed the itinerary) | detection | *any non-terminal — no status change* | `AirOrderChangedExternally` |
 | `airOrderRetrieve` (no change detected) | detection | *none — state unchanged* | *none* |
-| `AirOrderAddServices` | outbound | `Issued` → `Issued` (servicing, no status change) | `AirOrderServicesAdded` |
-| `AirOrderAddSeats` | outbound | `Issued` → `Issued` (servicing, no status change) | `AirOrderSeatsAdded` |
-| `AirOrderRemoveServices` | outbound | `Issued` → `Issued` (servicing, no status change) | `AirOrderServicesRemoved` |
-| `AirOrderRemoveSeats` | outbound | `Issued` → `Issued` (servicing, no status change) | `AirOrderSeatsRemoved` |
-| `airOrderChangeNotif` | inbound (airline callback) | *none — no status change* | `AirOrderChangeNotified` (carries `TYPE`) |
+| [`AirOrderAddServices`](#airorderaddservices) | outbound | `Pending` / `Issued` → same state (servicing, no status change) | `AirOrderServicesAdded` |
+| [`AirOrderAddSeats`](#airorderaddseats) | outbound | `Pending` / `Issued` → same state (servicing, no status change) | `AirOrderSeatsAdded` |
+| [`AirOrderRemoveServices`](#airorderremoveservices) | outbound | `Issued` → `Issued` (servicing, no status change) | `AirOrderServicesRemoved` |
+| [`AirOrderRemoveSeats`](#airorderremoveseats) | outbound | `Issued` → `Issued` (servicing, no status change) | `AirOrderSeatsRemoved` |
+| [`AirOrderAcceptDisruption`](#airorderacceptdisruption--answering-a-notification) | outbound | `Pending` / `Issued` / `PartFlown` → same state (no status change) | `AirOrderDisruptionAccepted` |
+| [`AirOrderIssue`](#airorderissue--paying-pending-items) (pay pending items) | outbound | `Issued` → `Issued` (no status change) | `AirOrderPendingItemsPaid` |
+| [`airOrderChangeNotif`](#airorderchangenotif) | inbound (airline callback) | *none — no status change* | `AirOrderChangeNotified` (carries `TYPE`) |
 
 Any `(from, to)` pair not in this table is **invalid** and must be rejected.
 
@@ -191,14 +477,28 @@ Notes on the detection rows:
   workflow: the airline issued the order outside the platform and the fact is
   surfaced by an `airOrderRetrieve`. It exists so that Rule 8 (airline state
   overrides local state) has an explicit `(Pending, Issued)` row.
+- **Cancelled, voided and refunded airline-side** share their transition and their event
+  with `AirOrderCancel`, `AirOrderVoid` and `AirOrderRefund`. The event's actor tells
+  them apart: a detected one is the platform's own (the system), never the agent who ran
+  the retrieve. A detected cancellation also carries the reason `CancelledByAirline` and
+  the airline's own message, when it sent one.
 - **`Blocked` → *prior state*** and **`Unknown` → *prior state*** restore the exact
   state the order held immediately before entering `Blocked`/`Unknown` (which may be
   a terminal state). The prior state MUST be preserved when entering either status.
+- **`AirOrderChangedExternally`** is the one detection row that drives **no
+  transition at all**. The airline changed the *itinerary* — retimed, renumbered or
+  cancelled a flight — without changing the order's status, so none of the rows above
+  fire and this event is the entire record that it happened. It is emitted whenever the
+  retrieve's itinerary differs from the stored one, independently of the status rows,
+  and only from a non-terminal state: a settled order's itinerary is history, not news.
+  The event carries the before/after diff of the affected segments.
 - **A no-change `airOrderRetrieve` is a no-op.** When the retrieve confirms the
-  current state, no transition occurs and no event is emitted. The table row exists
-  to make this explicit; it is the common case.
+  current state *and* the itinerary, no transition occurs and no event is emitted. The
+  table row exists to make this explicit; it is the common case.
 
 ## `airOrderChangeNotif` — inbound callback
+
+> Drawn in [§ `airOrderChangeNotif`](#airorderchangenotif).
 
 `airOrderChangeNotif` is a callback the **airline sends to us**. It is strictly
 associated with an order but has **no implication on order status** — it never
@@ -255,14 +555,104 @@ carries exactly one of the following values. None of them transition the state m
 > via `airOrderRetrieve` (detection). Use `UnknownNotification` as the fallback for
 > unmapped values.
 
+## `airOrderRetrieve` on an ended order
+
+An order in a terminal state is not retrieved from the airline. Its lifecycle is over
+(Rule 2), so there is nothing left to detect, and whatever the airline says about it
+now cannot move it. `airOrderRetrieve` serves the stored order instead, whichever mode
+was asked for: no provider request, no write, no event, no log entry.
+
+A client that asked for the airline explicitly (`Ag-OrderRetrieve-Mode: airline`) is
+told so: the stored order comes back with a warning saying it was not retrieved from
+the airline. A client that sent no mode gets the stored order without comment, the
+same as a `cached` retrieve.
+
+`PartFlown`, `Blocked` and `Unknown` are not terminal and are still retrieved. That is
+what lets a `Blocked` or `Unknown` order return to the state it held before, terminal
+or not.
+
+## `airOrderRetrieve` when the order's airline cannot be used
+
+An order whose airline this API may not use is not retrieved from the airline either.
+That covers a provider switched off for AGW API v2 (its `apis.v2` provider flag), a
+provider deactivated platform-wide, and a connection the consumer no longer holds. A
+consumer connection that is only inactive or switched off by the agency is not one of
+these: it stops new sales of that airline to the consumer, but its existing orders are
+retrieved from the airline and serviced as usual. `airOrderRetrieve` serves the stored
+order as a `cached` retrieve does: no provider request, no write, no event, no log
+entry, and no allowed actions on the response.
+
+Unless the client asked for `cached`, the response carries a warning saying the order
+was not retrieved from the airline and why. The order itself is untouched, but no
+detection transition (Rule 8) can happen for it through this API until its airline is
+usable again. Every outbound workflow on it is refused (422 `AGW_airline_disabled`, or
+401 `AGW_providers_missing` when the consumer holds no connection to the provider), so
+it moves no status either.
+
+## `AirOrderAcceptDisruption` — answering a notification
+
+`AirOrderAcceptDisruption` is the agency's answer to an airline-initiated change
+reported by `airOrderChangeNotif`: it accepts the change. It is the only outbound
+workflow that answers a notification, and like the notification itself it moves **no**
+status — the order stays in the state it held. What it records is the acceptance: the
+notifications it covers are marked as responded to, and it emits
+`AirOrderDisruptionAccepted`. Whatever the change did to the order's status was already
+discovered by `airOrderRetrieve`, never by accepting it.
+
+It runs from `Pending`, `Issued` and `PartFlown` only. A terminal order has nothing left
+to accept, and `Blocked` / `Unknown` are no state to answer the airline from.
+
+It covers only the notifications that ask for the change to be accepted (`AcceptChange`
+in their follow-up actions). An informational notification asks nothing, and a provider
+whose `accept_change` follow-up is off does not offer accepting at all.
+
+It is the one workflow that may map to **zero** provider requests. Some airlines take no
+acceptance message at all (TK has no `AcceptChange` node); for those the acceptance is
+recorded platform-side only. Where the airline does take one, the binding rule applies
+unchanged: the acceptance is recorded only when the airline confirms it.
+
+## `AirOrderIssue` — paying pending items
+
+`AirOrderIssue` is the one workflow that pays for something already booked. On a
+`Pending` order it is the issue row above: the order moves to `Issued` and emits
+`AirOrderIssued`. That holds for a hold a deferred `AirOrderRebook` left as well; the
+rebook it settles is what the order's stored list says it owes.
+
+On an `Issued` order it pays what the order holds unpaid — seats or services added with
+deferred payment, a rebook still to be settled — and moves **no** status: the order
+stays `Issued` and the workflow emits `AirOrderPendingItemsPaid`. It is not a second
+issuance, so it never emits `AirOrderIssued`.
+
+The client never names what is paid. The items are the ones stored against the order
+(its pending list, `pendingItems` in the API), all of them, and the payment must be
+exactly what `AirOfferPaymentInfo` quotes for them. An issued order with nothing
+pending has nothing to pay and is refused, as is every other status: a terminal order
+is over, and `Blocked` / `Unknown` are no state to pay the airline from. Commit on
+success applies as everywhere: the items are recorded as paid only when the airline
+confirms the payment.
+
+What is owed is paid first. While a ticketed order (an issued or part-flown one, or the
+hold a deferred rebook left) still lists pending items, it is not rebooked
+(`AirOrderRebook`, `AirOrderRebookAndIssue`) or split. While one of them is a rebook,
+no seats or services are added to it either. These workflows are refused
+(`AGW_order_has_pending_items`) and `allowedRequests` answers `false` for them and for
+their read-only steps: reshop, seat map and service list. A hold that was never
+ticketed is not held back: what it lists is paid with the order at issue. For the same
+reason it shows no `pendingItems`: the seats and services added to it stay in the
+order's `seats` and `services`, without `paymentStatus: pending`, and are listed as
+pending only if the issue leaves them unpaid.
+
 ## `AirOrderSplit` — structural operation
+
+> Drawn in [§ `AirOrderSplit`](#airordersplit).
 
 `AirOrderSplit` divides one order's passengers into two: the original order **stays
 `Issued`**, and a **new order** (new PNR, new ID) is created directly in
 `Issued`. It is modelled as a self-transition on `Issued` because it does not
 change the source order's status; the side effect is the creation of a second
-`Issued` order. Pure state-diagram syntax cannot express the spawned order, hence
-this note is normative.
+`Issued` order. Pure state-diagram syntax cannot express the spawned order — the
+`AirOrderSplit` diagram draws it as a dashed side-effect edge — hence this note is
+normative.
 
 ## Coupon model (scope: flown-state derivation only)
 
@@ -287,7 +677,8 @@ coupon resolves independently to a final value:
 ### Aggregation rule (order flown-state)
 
 The order's flown state is a pure function of its coupon set, evaluated on each
-`airOrderRetrieve`:
+`airOrderRetrieve` — drawn in
+[§ `airOrderRetrieve` against an `Issued` order](#airorderretrieve-against-an-issued-order--flown-states):
 
 | Coupon set | Order state | Terminal? |
 |---|---|---|
@@ -309,17 +700,20 @@ resolve.
    `Issued` (`AirOrderCreateAndIssue`). Nothing else creates an order.
 2. **Terminal states are final.** `Cancelled`, `Expired`, `Voided`, `Refunded`,
    `AllFlown`, `SomeFlown`, `AllNoShow` end the lifecycle unconditionally.
-   `PartFlown` is **never** terminal (see Rule 5 and the Coupon model). The only thing
-   that may follow a terminal state is `Blocked` or `Unknown`, and only as reported by
-   `airOrderRetrieve` — and from there the only way forward is back to that same
-   terminal state (Rule 3).
+   `PartFlown` is **never** terminal (see Rule 5 and the Coupon model). No workflow
+   runs against a terminal order, and it is not retrieved from the airline again
+   (see [*`airOrderRetrieve` on an ended order*](#airorderretrieve-on-an-ended-order)).
+   The machine still lets `Blocked` or `Unknown` follow a terminal state, and from
+   there the only way forward is back to that same terminal state (Rule 3), but no
+   request triggers that edge any more.
 3. **`Blocked` and `Unknown` are universal and non-terminal.** Reachable from every
-   state (including terminal ones) via `airOrderRetrieve`. Both can stem from a
+   state via `airOrderRetrieve` — in the machine, terminal ones included, though an
+   ended order is no longer retrieved from the airline (Rule 2). Both can stem from a
    **temporary error**, so neither is terminal: a later `airOrderRetrieve` may return
    the order to the exact state it held before entering them (emitting
    `AirOrderUnblocked` / `AirOrderRecovered`). The prior state MUST therefore be
-   preserved on entry. The diagram draws these edges only against `Pending` and
-   `Issued` for readability; the transition table is normative.
+   preserved on entry. [The detection diagram](#airorderretrieve-reporting-blocked-or-unknown) draws these edges from a
+   single *any status* node; the transition table is normative.
 4. **`Expired` is time-driven, discovered by `airOrderRetrieve`.** It results from the
    payment time limit lapsing airline-side, not from a client operation; the lapse is
    *surfaced* to us via `airOrderRetrieve`. Only `Pending` can expire.
@@ -336,15 +730,26 @@ resolve.
    `Pending`; `AirOrderRebookAndIssue` keeps it `Issued` and emits `AirOrderReissued`.
 7. **`airOrderChangeNotif` never transitions state.** It is inbound, informational,
    and associated to the order; it only emits `AirOrderChangeNotified` with a `TYPE`.
-8. **`airOrderRetrieve` is the mechanism for *every* detection transition.** All
+8. **`airOrderRetrieve` is the mechanism for *every* detection transition** — on an
+   order that has not ended (see [*`airOrderRetrieve` on an ended order*](#airorderretrieve-on-an-ended-order)). All
    airline-sourced outcomes — external issuance (`AirOrderIssueExternal`), `Expired`,
+   a cancellation, void or refund made airline-side,
    `AllFlown`, `SomeFlown`, `AllNoShow`, `PartFlown`, `Blocked`, `Unknown`, and
    `Blocked`/`Unknown` recovery — are discovered by an `airOrderRetrieve`, never by
-   invoking a workflow. Airline state reported by `airOrderRetrieve` overrides local
+   invoking a workflow — which is why the detection drawings
+   ([`Pending`](#airorderretrieve-against-a-pending-order), [voided or refunded](#airorderretrieve-against-an-issued-order--voided-or-refunded), [cancelled](#airorderretrieve-against-an-issued-order--cancelled), [flown states](#airorderretrieve-against-an-issued-order--flown-states),
+   [`Blocked`/`Unknown`](#airorderretrieve-reporting-blocked-or-unknown)) all name it as their request.
+   Airline state reported by `airOrderRetrieve` overrides local
    state when it maps to a known state; every such override corresponds to a detection
    row in the table.
-9. **A no-change `airOrderRetrieve` is a no-op.** When the retrieve confirms the
-   order's current state, it drives no transition and emits no event.
+9. **A no-change `airOrderRetrieve` is a no-op — but "no change" means no *status*
+   change.** When the retrieve confirms the order's current state, it drives no
+   transition. It still emits `AirOrderChangedExternally` if the airline changed the
+   **itinerary** while leaving the status alone, which is what a retiming or a
+   renumbering looks like: the order stays `Issued` and no detection row above fires,
+   so that event is the only record the change happened. It transitions nothing, like
+   the servicing rows and `AirOrderChangeNotified`. A retrieve that confirms both the
+   status and the itinerary emits nothing at all, and is the common case.
 
 ## API Requester — provider-specific layer
 
@@ -376,32 +781,41 @@ A canonical workflow maps to **one or more** provider requests in the API Reques
 
 The full mapping, in one place. `PascalCase` = canonical workflow, `camelCase` =
 API Requester request. Every workflow's **last** request is its own name in camelCase —
-that is the naming rule, and the case is the only thing distinguishing the two.
+that is the naming rule, and the case is the only thing distinguishing the two. Each
+workflow links to [its diagram](#diagrams--one-per-workflow), where the same sequence is
+drawn.
 
 | Workflow (PascalCase) | Request sequence (camelCase) | Terminating request | Emitted event |
 |---|---|---|---|
-| `AirOrderCreate` | `airShopping` → `airOfferConfirm` → *(opt. `airSeatAvailability`, `airServiceList`)* → `airOrderCreate` | `airOrderCreate` | `AirOrderCreated` |
-| `AirOrderCreateAndIssue` | `airShopping` → `airOfferConfirm` → *(opt. `airSeatAvailability`, `airServiceList`)* → `airOrderCreateAndIssue` | `airOrderCreateAndIssue` | `AirOrderIssued` |
-| `AirOrderIssue` | *(opt. `airOrderReprice`)* → `airOrderIssue` | `airOrderIssue` | `AirOrderIssued` |
-| `AirOrderCancel` | `airOrderCancel` | `airOrderCancel` | `AirOrderCancelled` |
-| `AirOrderVoid` | `airOrderVoidCheck` → `airOrderVoid` | `airOrderVoid` | `AirOrderVoided` |
-| `AirOrderRefund` | `airOrderRefundQuote` → `airOrderRefund` | `airOrderRefund` | `AirOrderRefunded` |
-| `AirOrderRebook` | `airOrderReshop` → `airOrderReshopConfirm` → `airOrderRebook` | `airOrderRebook` | `AirOrderRebooked` |
-| `AirOrderRebookAndIssue` | `airOrderReshop` → `airOrderReshopConfirm` → `airOrderRebookAndIssue` | `airOrderRebookAndIssue` | `AirOrderReissued` |
-| `AirOrderSplit` | `airOrderSplit` | `airOrderSplit` | `AirOrderSplit` |
-| `AirOrderAddServices` | `airOrderServiceList` → `airOrderAddServices` | `airOrderAddServices` | `AirOrderServicesAdded` |
-| `AirOrderAddSeats` | `airOrderSeatList` → `airOrderAddSeats` | `airOrderAddSeats` | `AirOrderSeatsAdded` |
-| `AirOrderRemoveServices` | `airOrderRemoveServices` | `airOrderRemoveServices` | `AirOrderServicesRemoved` |
-| `AirOrderRemoveSeats` | `airOrderRemoveSeats` | `airOrderRemoveSeats` | `AirOrderSeatsRemoved` |
+| [`AirOrderCreate`](#airordercreate) | `airShopping` → `airOfferConfirm` → *(opt. `airSeatAvailability`, `airServiceList`)* → `airOrderCreate` | `airOrderCreate` | `AirOrderCreated` |
+| [`AirOrderCreateAndIssue`](#airordercreateandissue) | `airShopping` → `airOfferConfirm` → *(opt. `airSeatAvailability`, `airServiceList`)* → `airOrderCreateAndIssue` | `airOrderCreateAndIssue` | `AirOrderIssued` |
+| [`AirOrderIssue`](#airorderissue) | *(opt. `airOrderReprice`)* → `airOrderIssue` | `airOrderIssue` | `AirOrderIssued` |
+| [`AirOrderCancel`](#airordercancel) | `airOrderCancel` | `airOrderCancel` | `AirOrderCancelled` |
+| [`AirOrderVoid`](#airordervoid) | `airOrderVoidCheck` → `airOrderVoid` | `airOrderVoid` | `AirOrderVoided` |
+| [`AirOrderRefund`](#airorderrefund) | `airOrderRefundQuote` → `airOrderRefund` | `airOrderRefund` | `AirOrderRefunded` |
+| [`AirOrderRebook`](#airorderrebook) | `airOrderReshop` → `airOrderReshopConfirm` → `airOrderRebook` | `airOrderRebook` | `AirOrderRebooked` |
+| [`AirOrderRebookAndIssue`](#airorderrebookandissue) | `airOrderReshop` → `airOrderReshopConfirm` → `airOrderRebookAndIssue` | `airOrderRebookAndIssue` | `AirOrderReissued` |
+| [`AirOrderSplit`](#airordersplit) | `airOrderSplit` | `airOrderSplit` | `AirOrderSplit` |
+| [`AirOrderAddServices`](#airorderaddservices) | `airOrderServiceList` → `airOrderAddServices` | `airOrderAddServices` | `AirOrderServicesAdded` |
+| [`AirOrderAddSeats`](#airorderaddseats) | `airOrderSeatList` → `airOrderAddSeats` | `airOrderAddSeats` | `AirOrderSeatsAdded` |
+| [`AirOrderRemoveServices`](#airorderremoveservices) | `airOrderRemoveServices` | `airOrderRemoveServices` | `AirOrderServicesRemoved` |
+| [`AirOrderRemoveSeats`](#airorderremoveseats) | `airOrderRemoveSeats` | `airOrderRemoveSeats` | `AirOrderSeatsRemoved` |
 
 Detection and inbound triggers are **not workflows** and have no request sequence of
 their own:
 
 | Trigger | Kind | Case | Emitted event(s) |
 |---|---|---|---|
-| `airOrderRetrieve` | Detection request | camelCase | `AirOrderExpired`, `AirOrderIssuedExternal`, `AirOrderAllFlown`, `AirOrderPartFlown`, `AirOrderSomeFlown`, `AirOrderAllNoShow`, `AirOrderBlocked`, `AirOrderUnknown`, `AirOrderUnblocked`, `AirOrderRecovered` |
-| `airOrderChangeNotif` | Inbound callback | camelCase | `AirOrderChangeNotified` |
-| `AirOrderIssueExternal` | Named detection transition (canonical, never called) | PascalCase | `AirOrderIssuedExternal` |
+| `airOrderRetrieve` | Detection request | camelCase | `AirOrderExpired`, `AirOrderIssuedExternal`, `AirOrderCancelled`, `AirOrderVoided`, `AirOrderRefunded`, `AirOrderAllFlown`, `AirOrderPartFlown`, `AirOrderSomeFlown`, `AirOrderAllNoShow`, `AirOrderBlocked`, `AirOrderUnknown`, `AirOrderUnblocked`, `AirOrderRecovered` |
+| [`airOrderChangeNotif`](#airorderchangenotif) | Inbound callback | camelCase | `AirOrderChangeNotified` |
+| [`AirOrderIssueExternal`](#airorderretrieve-against-a-pending-order) | Named detection transition (canonical, never called) | PascalCase | `AirOrderIssuedExternal` |
+
+Each is drawn in [§ Detection — not workflows](#detection--not-workflows) and
+[§ Inbound](#inbound): [against a `Pending` order](#airorderretrieve-against-a-pending-order),
+[voided or refunded](#airorderretrieve-against-an-issued-order--voided-or-refunded), [cancelled](#airorderretrieve-against-an-issued-order--cancelled),
+[the flown states against an `Issued` order](#airorderretrieve-against-an-issued-order--flown-states),
+[`Blocked`/`Unknown` from any status](#airorderretrieve-reporting-blocked-or-unknown), and
+[`airOrderChangeNotif`](#airorderchangenotif).
 
 Request-only names that never terminate a workflow, and so never have a PascalCase
 counterpart: `airShopping`, `airOfferConfirm`, `airSeatAvailability`, `airServiceList`,
@@ -417,6 +831,8 @@ no entry.
 
 #### `AirOrderCreate` (example)
 
+> Drawn in [§ `AirOrderCreate`](#airordercreate).
+
 Minimal ("fastest") happy-path implementation. Additional optional requests exist and
 may be inserted, but the minimal sequence is three requests:
 
@@ -428,8 +844,17 @@ may be inserted, but the minimal sequence is three requests:
 > event (`AirOrderCreated`). Optional requests may extend the sequence, but the success
 > condition remains the final `airOrderCreate` returning OK, and an incomplete sequence
 > means **no order is created** (no state change).
+>
+> Not every airline takes a hold. `AirOrderCreate` is refused, before anything is sent to
+> the airline, for a provider with `pre_order.force_payment_booking` on and for every
+> Kyte airline whatever its flags (403 `AGW_booking_on_hold_not_allowed`). These airlines
+> enter only through `AirOrderCreateAndIssue`; a Kyte airline is booked at
+> `AirOfferPaymentInfo` first (see below). Kyte orders already held stay payable
+> (`AirOrderIssue`) and cancellable (`AirOrderCancel`).
 
 #### `AirOrderCreateAndIssue` (example)
+
+> Drawn in [§ `AirOrderCreateAndIssue`](#airordercreateandissue).
 
 Technically the **same path** as `AirOrderCreate`. The only difference is the final
 request: it includes a **form of payment**, which issues the order immediately and
@@ -438,12 +863,21 @@ lands it directly in `Issued` rather than `Pending`.
 | Provider | Request sequence | Success condition | Emits |
 |---|---|---|---|
 | `PROVIDER_TEMPLATE` | 1. `airShopping` → 2. `airOfferConfirm` → *(optional: `airSeatAvailability`, `airServiceList`)* → 3. `airOrderCreateAndIssue` (with form of payment) | step 3 returns OK | `AirOrderIssued` |
+| Kyte (`FR`, `U2`, `W6`, `HV`, `LS`, `V7`) | at `AirOfferPaymentInfo`: 1. `orderCreate` (book the passengers, or reuse the offer's booking) → 2. `orderAddSeats` → 3. `orderAddServices` → 4. `orderRetrieve` → *(card sent: 5. card fees)*; then at `AirOrderCreateAndIssue`: 6. `orderIssue` (pay that booking) → 7. `orderRetrieve` | step 6 returns OK | `AirOrderIssued` |
 
 > Same shopping/offer steps as `AirOrderCreate`; the final request differs by carrying a
 > form of payment. Collapses to the canonical transition `start → issued` and the
 > event `AirOrderIssued`. An incomplete sequence means no order is created (no state change).
+>
+> Kyte books in the offer stage: the booking made at `AirOfferPaymentInfo` is an airline
+> hold on the offer, **not an AGW order**, so it is no state and emits no event. The order
+> begins only when `AirOrderCreateAndIssue` pays it. A refused seat or service, or a
+> refused payment, creates no order; the booking stays on the offer for the next quote,
+> and an unused one expires at the airline (it is never cancelled).
 
 #### `AirOrderIssue` (example)
+
+> Drawn in [§ `AirOrderIssue`](#airorderissue).
 
 Issues an unissued (`Pending`) order, moving it to `Issued`. Two steps, the first
 of which is optional:
@@ -451,12 +885,36 @@ of which is optional:
 | Provider | Request sequence | Success condition | Emits |
 |---|---|---|---|
 | `PROVIDER_TEMPLATE` | *(optional: 1. `airOrderReprice`)* → 2. `airOrderIssue` | `airOrderIssue` returns OK | `AirOrderIssued` |
+| `FLX` (17.2), `LH` / `LHG` | *(when a stored seat/service is `HN`: 1. `airOrderRetrieve`, repeated until no seat/service is `HN`)* → 2. `IATA_OrderChangeRQ` (17.2, order + payment) | returns tickets | `AirOrderIssued` |
 
 > Collapses to the canonical transition `pending → issued` and the event
 > `AirOrderIssued`. `airOrderReprice` is optional; an incomplete sequence means the order
 > stays `Pending` (no state change).
+> A hold booked with seats or services on FLX holds them `HN` for a few seconds after the
+> create, and an issue sent before FLX confirms them is not refused: it tickets the
+> flights and issues no EMD for them. So the issue waits as paying pending items does, and
+> an item still `HN` when the wait gives up means no issue and no state change
+> (`AGW_pending_item_not_confirmed`). Whatever an issue leaves unpaid stays on the issued
+> order as its pending items.
+
+Paying an issued order's pending items is the same workflow on another provider request:
+
+| Provider | Request sequence | Success condition | Emits |
+|---|---|---|---|
+| `PROVIDER_TEMPLATE` | 1. `airOrderIssue` (pay pending items: order + form of payment, no items named) | `airOrderIssue` returns OK | `AirOrderPendingItemsPaid` |
+| `LHG` (FLX 24.1) | *(when a stored seat/service is `HN`: 1. `airOrderRetrieve`, repeated until no seat/service is `HN`)* → 2. `IATA_OrderChangeRQ` (order + `PaymentFunctions`, amount left to the airline) | returns an `IATA_OrderViewRS` | `AirOrderPendingItemsPaid` |
+| `FLX` (17.2) | *(when a stored seat/service is `HN`: 1. `airOrderRetrieve`, repeated until no seat/service is `HN`)* → 2. `IATA_OrderChangeRQ` (`Payment>OrderItemID` = the pending items, amount 0.00) | `IATA_OrderChangeRQ` returns OK | `AirOrderPendingItemsPaid` |
+
+> Self-transition on `Issued`; an incomplete request pays nothing (no state change, no
+> event). Only providers with `order.ticketed.method_pay_pending_items` on are asked.
+> FLX confirms an ancillary added unpaid a few seconds later (`HN` → `HD` on 17.2,
+> `HN` → `HK` on LH's 24.1) and refuses to be paid for it before then. An item still
+> `HN` when the wait gives up means no payment and no state change; the item stays on
+> the order, unpaid (`AGW_pending_item_not_confirmed`).
 
 #### `AirOrderVoid` (example)
+
+> Drawn in [§ `AirOrderVoid`](#airordervoid).
 
 Two required steps:
 
@@ -468,6 +926,8 @@ Two required steps:
 > Both steps required; an incomplete sequence means no state change (order stays `Issued`).
 
 #### `AirOrderRebook` (example)
+
+> Drawn in [§ `AirOrderRebook`](#airorderrebook).
 
 Three required steps (named after its last request, per the naming rule):
 
@@ -481,29 +941,36 @@ Three required steps (named after its last request, per the naming rule):
 
 #### `AirOrderAddServices` (example)
 
-Servicing operation on an already-issued order. **No state implication** — the order is
-`Issued` and remains `Issued`. Two requests:
+> Drawn in [§ `AirOrderAddServices`](#airorderaddservices).
+
+Servicing operation on a held or issued order. **No state implication** — the order stays
+`Pending` or `Issued`. On a held order the services are added unpaid and paid with the order
+at issue (`AirOrderAddAndIssueServices` is refused there). Two requests:
 
 | Provider | Request sequence | Success condition | Emits |
 |---|---|---|---|
 | `PROVIDER_TEMPLATE` | 1. `airOrderServiceList` → 2. `airOrderAddServices` | `airOrderAddServices` returns OK | `AirOrderServicesAdded` |
 
-> Self-transition on `Issued` (no status change); emits `AirOrderServicesAdded`. An
+> Self-transition on `Pending` or `Issued` (no status change); emits `AirOrderServicesAdded`. An
 > incomplete sequence means no services are added (and, as always, no state change).
 
 #### `AirOrderAddSeats` (example)
 
-Same shape as `AirOrderAddServices`, for seats. **No state implication** — order is
-`Issued` and remains `Issued`. Two requests:
+> Drawn in [§ `AirOrderAddSeats`](#airorderaddseats).
+
+Same shape as `AirOrderAddServices`, for seats. **No state implication** — the order stays
+`Pending` or `Issued`; on a held order the seats are paid with the order at issue. Two requests:
 
 | Provider | Request sequence | Success condition | Emits |
 |---|---|---|---|
 | `PROVIDER_TEMPLATE` | 1. `airOrderSeatList` → 2. `airOrderAddSeats` | `airOrderAddSeats` returns OK | `AirOrderSeatsAdded` |
 
-> Self-transition on `Issued` (no status change); emits `AirOrderSeatsAdded`. An
+> Self-transition on `Pending` or `Issued` (no status change); emits `AirOrderSeatsAdded`. An
 > incomplete sequence means no seats are added (no state change).
 
 #### `AirOrderRemoveServices` (example)
+
+> Drawn in [§ `AirOrderRemoveServices`](#airorderremoveservices).
 
 Remove counterpart of `AirOrderAddServices`. **No state implication** — stays `Issued`.
 
@@ -515,6 +982,8 @@ Remove counterpart of `AirOrderAddServices`. **No state implication** — stays 
 
 #### `AirOrderRemoveSeats` (example)
 
+> Drawn in [§ `AirOrderRemoveSeats`](#airorderremoveseats).
+
 Remove counterpart of `AirOrderAddSeats`. **No state implication** — stays `Issued`.
 
 | Provider | Request sequence | Success condition | Emits |
@@ -524,6 +993,8 @@ Remove counterpart of `AirOrderAddSeats`. **No state implication** — stays `Is
 > Self-transition on `Issued` (no status change); emits `AirOrderSeatsRemoved`.
 
 #### `AirOrderSplit` (example)
+
+> Drawn in [§ `AirOrderSplit`](#airordersplit).
 
 Single-request workflow (the request is the workflow name in camelCase, per the naming
 rule). See the
@@ -539,16 +1010,23 @@ order is spawned.
 
 #### `AirOrderCancel` (example)
 
-Single-request workflow; only valid on a `Pending` order.
+> Drawn in [§ `AirOrderCancel`](#airordercancel).
+
+Single-request workflow; valid on a `Pending` order, and on an `Issued` order cancelled
+to a voucher, where the request carries the voucher option.
 
 | Provider | Request sequence | Success condition | Emits |
 |---|---|---|---|
 | `PROVIDER_TEMPLATE` | 1. `airOrderCancel` (single request) | `airOrderCancel` returns OK | `AirOrderCancelled` |
+| `PROVIDER_TEMPLATE` (to a voucher) | 1. `airOrderCancel` (single request, voucher option) | `airOrderCancel` returns OK | `AirOrderCancelled` (transaction type voucher) |
 
-> Collapses to the canonical transition `pending → cancelled`. An incomplete request
-> means no state change (order stays `Pending`).
+> Collapses to the canonical transition `pending → cancelled`, or `issued → cancelled`
+> for a voucher cancellation. An incomplete request means no state change (order stays
+> `Pending` or `Issued`).
 
 #### `AirOrderRebookAndIssue` (example)
+
+> Drawn in [§ `AirOrderRebookAndIssue`](#airorderrebookandissue).
 
 Same path as `AirOrderRebook`, but the final request issues the order — landing it in
 `Issued` instead of `Pending`.
@@ -562,6 +1040,8 @@ Same path as `AirOrderRebook`, but the final request issues the order — landin
 
 #### `AirOrderRefund` (example)
 
+> Drawn in [§ `AirOrderRefund`](#airorderrefund).
+
 Two required steps (workflow named after its last request, per the naming rule):
 
 | Provider | Request sequence | Success condition | Emits |
@@ -571,6 +1051,20 @@ Two required steps (workflow named after its last request, per the naming rule):
 > Collapses to the canonical transition `issued → refunded` and the event
 > `AirOrderRefunded`. Both steps required; an incomplete sequence means no state change
 > (order stays `Issued`).
+
+#### `AirOrderAcceptDisruption` (example)
+
+One request, or none (see [`AirOrderAcceptDisruption` — answering a notification](#airorderacceptdisruption--answering-a-notification)).
+**No state implication** — the order stays where it was.
+
+| Provider | Request sequence | Success condition | Emits |
+|---|---|---|---|
+| `PROVIDER_TEMPLATE` | 1. `airOrderAcceptDisruption` (single request) | `airOrderAcceptDisruption` returns OK | `AirOrderDisruptionAccepted` |
+| `TK` | *(none — no acceptance message exists)* | recorded platform-side | `AirOrderDisruptionAccepted` |
+
+> Self-transition on the current state; emits `AirOrderDisruptionAccepted`. An
+> incomplete request means nothing is accepted (no state change, no event). The
+> `PROVIDER_TEMPLATE` row is ported for no airline yet.
 
 Replace `PROVIDER_TEMPLATE` and the request names with real values as you onboard each
 airline. Keep the last two columns invariant across rows — they are dictated by the
@@ -623,10 +1117,13 @@ flowchart TB
   invent intermediate/cosmetic statuses. Render derived views (e.g. "actionable",
   "closed") as presentation groupings over the 12 states. Treat `AirOrderChangeNotified`
   as informational, not a status change.
-- **Tests.** Cover both entry points, every listed transition, terminal-state finality,
+- **Tests.** Cover both entry points, every listed transition (including the voucher
+  cancellation, `Issued` → `Cancelled`), terminal-state finality,
   `Blocked`/`Unknown` arriving from a terminal state **and recovering back to it**
   (prior-state restoration, including from non-terminal states), external issuance
-  (`AirOrderIssueExternal`: `Pending` → `Issued` by detection), the no-op retrieve
+  (`AirOrderIssueExternal`: `Pending` → `Issued` by detection), a cancellation, void or
+  refund made airline-side (on an `Issued` order, a cancellation only when the airline
+  states it), the no-op retrieve
   (no transition, no event), and that `airOrderChangeNotif` leaves status untouched.
   For flown states, cover the coupon aggregation rule explicitly: `AllFlown` (all
   coupons flown), `AllNoShow` (all no_show), `SomeFlown` (all settled, mixed

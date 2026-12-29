@@ -50,6 +50,11 @@ Two consequences are normative:
   corporates may legitimately hold two different people behind one address. Resolving
   such an address across an agency is a **`409`**, never a guess — picking one attaches
   somebody else's trips to this person.
+- **Changing a traveller's email revokes every proposal magic link sent to the old
+  address**, for every proposal of that traveller, in the same write. A link names the
+  address it was sent to, and a corrected typo means the old address may belong to
+  somebody else. Access comes back only with a new send to the new address
+  ([PROPOSALS.md — Traveller access](PROPOSALS.md#traveller-access-email-and-magic-link)).
 
 ## Naming conventions
 
@@ -107,6 +112,8 @@ A person the agency books for. Belongs to exactly one company.
 | `frequentFlyerNumbers[]` | FrequentFlyer | no | Shape is normative below. |
 | `travellerCode` | string | no | The agency's or corporate's own code for this person. Unique per company where present. |
 | `homebase` | string(3) | no | IATA airport or city code, uppercase. The person's home departure point. |
+| `proposalCount` | integer | **derived**, read-only | How many proposals name this traveller. Not a column: computed alongside the row on the agency-scoped reads (`GET /agw/travellers`, `GET /agw/travellers/{id}?agency_id=`), zero elsewhere. A traveller named on any proposal cannot be deleted (`RESTRICT`), so a client says so before trying — see *Deletion*. |
+| `firstOrderId` | string | **derived**, read-only | The AGW id of the earliest order whose passenger links to this profile; absent when none does. Not a column: computed alongside the row on the agency-scoped reads (hub `first_order_agw_id`). For a `Provisional` profile it is **where it came from** — the booking the platform minted it for — which a reviewer looks at before deciding; for any profile, the person's first booking. Shipped in [hub#53](https://github.com/AirGateway/hub-api-v2/pull/53) / [agw-api-v2#89](https://github.com/AirGateway/agw-api-v2/pull/89). |
 | `createdAt` / `updatedAt` | timestamp | issued | Server-set. |
 
 **Document** — the shape is **exactly the booking passenger document**, field for field,
@@ -144,15 +151,77 @@ traveller has one; there is no such thing as a company-less profile.
 | `status` | enum | **yes** | `Active` or `Inactive`. |
 | `name` | string(255) | **yes** | Non-empty. |
 | `accountNumber` | string(255) | no | The corporate's account reference. Surfaced in BookingPad as the GDS account id. |
-| `domains[]` | hostname | no | Email domains belonging to this company. Lowercase. **Unique across all companies** — a domain identifies exactly one. |
+| `domains[]` | hostname | no | Email domains belonging to this company. Lowercase. **Unique across all companies** — a domain identifies exactly one, and that is what they are *for*: an address at one of them names the company its holder travels for (see *Email domains resolve a company*). Nothing verifies a domain; BookingPad labels them **"Email domains"**, and the earlier "Verified domains" label promised a check nobody ran. |
 | `discountCodes` | map | no | Negotiated codes, keyed by airline. |
 | `loyaltyProgramDiscountCodes` | map | no | As above, for loyalty programmes. |
 | `customFields` | map | no | Agency-defined key/value pairs. |
+| `travellerCount` | integer | **derived**, read-only | How many travellers are on this company's roster. Not a column: computed alongside the row on the agency-scoped reads, zero elsewhere. A company still holding travellers cannot be deleted (`RESTRICT`), so a client says so before trying — see *Deletion*. Shipped in [hub#42](https://github.com/AirGateway/hub-api-v2/pull/42). |
 | `createdAt` / `updatedAt` | timestamp | issued | Server-set. |
 
 Remarks are **not** a company field. They are definitions in `public.remarks` attached
-through `public.company_remarks`; the legacy `companies.remarks` array is deprecated and
-MUST NOT be read or written by any new code.
+through `public.company_remarks`, read and written as a sub-resource of the company —
+see *Company remark templates* below. The legacy `companies.remarks` array is deprecated
+and MUST NOT be read or written by any new code.
+
+### Company remark templates
+
+The text an agent fills in at booking time so the PNR carries the corporate's cost
+centre, project code or account reference. **A company holds at most one**, full stop
+— not a list. This is deliberately stricter than the agency's own remark list (see
+[REMARKS.md](REMARKS.md#agency-remark-templates)): a corporate has one standing
+account/cost-centre convention, not several to choose between, so there is nothing to
+pick from and nothing to order.
+
+**It is named for the company.** One template per company needs no name of its own: its
+`name` is the company's name, set by hub on create and rewritten by hub whenever the
+company is renamed. No client authors it, and no screen asks for it.
+
+They live under the company, not under `/v2/agency`: NAMING.md places *the agency's*
+remark templates under `/v2/agency` because they are agency configuration, identical for
+every corporate; a company's template is attached to that company, travels with it, and
+is gone when it is. The container is named for the container.
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `id` | string | issued | `rmk-` plus the `public.remarks` primary key without dashes. Requests also accept the bare UUID. See [IDS.md](IDS.md#a-platform-key-takes-a-prefix-not-a-hash). |
+| `name` | string(255) | response-only | **Always the company's name**, kept in step on every company rename. A `name` sent on create or update is accepted and ignored — deprecated, kept only so older clients still validate. |
+| `template` | string | no | The `{placeholder:type}` text, **stored verbatim** — its placeholders and line breaks ARE the remark. Empty is a legitimate configured state (a name-only placeholder), so it is always returned, as `""`. Cleared with `""`, never `null`. |
+| `neededOnCreation` | boolean | no, default `false` | Must be filled before an order for this company can be **created** (hold or create-and-issue). See [REMARKS.md](REMARKS.md#mandatory-templates). |
+| `neededOnIssuance` | boolean | no, default `false` | Must be filled before an order for this company can be **issued** — a standalone issue, or the issue step of create-and-issue. Independent of `neededOnCreation`; both may be set on the same remark. See [REMARKS.md](REMARKS.md#mandatory-templates). |
+| `position` | integer | always `0` | Response-only, kept only so the wire shape matches the agency template's. Not accepted on create/update: with at most one remark, there is nothing to position. |
+| `createdAt` / `updatedAt` | timestamp | issued | Server-set. |
+
+| Operation | Path | What it does |
+|---|---|---|
+| `profileCompanyRemarkList` | `GET /v2/profiles/companies/{id}/remarks` | The company's remark, as a one-item list (or empty). Kept as a list, not a singular resource, so a client that has not yet migrated off the old shape degrades to "one row" rather than breaking. |
+| `profileCompanyRemarkCreate` | `POST /v2/profiles/companies/{id}/remarks` | Adds the company's remark. Nothing is required. **A second create is a `409`** — see below — never a silent replace. |
+| `profileCompanyRemarkRetrieve` | `GET /v2/profiles/companies/{id}/remarks/{remarkId}` | The remark as configured on the company. |
+| `profileCompanyRemarkUpdate` | `PATCH /v2/profiles/companies/{id}/remarks/{remarkId}` | Sparse edit of `template` and the two flags; nothing is nullable. The name is not editable here — rename the company. |
+| `profileCompanyRemarkDelete` | `DELETE /v2/profiles/companies/{id}/remarks/{remarkId}` | Detaches the remark; hub drops the definition once nothing links to it. Orders already filled in from it keep their own copy of the text. `204`. |
+
+Rules, all of which hold on hub's `/agw/companies/{company_id}/remarks` as well:
+
+- **A company of another agency is a `404`, never a `403`** — and never an empty list.
+  A remark attached to a *different* company is a `404` through this one too, so it
+  cannot be read or edited through a company that does not own it.
+- **A second create is a `409`**, `AGW_profile_remark_mandatory_taken`. This is the
+  company-cardinality rule, not a mandatory-flag conflict — it fires on a plain create
+  with neither flag set, same as one with either set. The fix is to edit or delete the
+  existing remark first, never to add another. Hub answers it as a `422` with a detail
+  naming the rule; agw-api-v2 is the layer that turns that into the `409`, and MUST NOT
+  report it as `AGW_profile_incomplete`.
+- **A client that knows the rule enforces it before the attempt**: "Add remark
+  template" is hidden once the company already has one, not merely disabled with an
+  error waiting behind it. The `409` stays as the backstop.
+- **On the order**: `companyRemarks.id` MUST be the company's remark, and
+  `companyRemarks` MUST NOT be sent without `companyID`. When the company's remark
+  holds `neededOnCreation`, it MUST be the remark sent at creation; when it holds
+  `neededOnIssuance`, it MUST already be the order's stored company remark by the time
+  the order is issued. These are the Air surface's rules, restated so a profiles client
+  knows what its one remark is for.
+- **The order does not name its company on retrieve**, so an order's stored company
+  remark cannot be matched back to a template name; it is shown and edited from its own
+  stored `template`. Naming the company on the order is tracked separately.
 
 ## The 3 traveller statuses
 
@@ -186,6 +255,24 @@ the agency reviews the profile and it becomes `Active`.
   load-bearing rather than advisory.
 - **`Provisional` is not "invalid".** The person is real and their address is real; they
   are bookable, listable and selectable. They are merely unvouched-for.
+- **`Provisional` is a queue, and the queue is visible.** `profileTravellerList` carries
+  `totalByStatus` — how many of the agency's travellers sit in each status, *unaffected by the
+  page's filters*, the same contract the proposals inbox has — so a roster can say
+  "Needs review (4)" whatever page is open. Each Provisional row carries `firstOrderId`, the
+  booking it was minted for. **Reviewing is `profileTravellerUpdate`**: `status: Active` on a
+  profile that already carries email, name and surname; on one that does not, the form, which
+  asks for what is missing and promotes on save (the API promotes a completed Provisional profile
+  on any edit). Nothing else "marks reviewed" — there is no separate operation, because there
+  is nothing separate to record.
+- **"Save to roster" at booking is the same promotion, earlier.** A booking made for a company
+  has already minted the Provisional profile for each unknown passenger by the time the order
+  exists (`passengers[].travellerId` says which). An agent ticking "Save to ⟨Company⟩ roster"
+  on a passenger is vouching for them: the client promotes that profile with
+  `profileTravellerUpdate` — `status: Active` plus everything the passenger form captured
+  (documents, phone, address, frequent flyer), so nothing typed for the booking evaporates. A
+  profile already `Active` is left exactly as the agency curated it; a passenger with no email
+  has no profile and is reported, not invented. The option exists only when the booking names a
+  company — that is what the minted profile is filed under.
 
 **`Active`** is a claim about completeness, not merely a flag. A profile may only be
 `Active` when it carries an `email`, a `name` and a `surname` — the three fields without
@@ -261,11 +348,12 @@ table is invalid** and MUST be rejected with `409 Conflict`.
 | — | `Provisional` | `profileTravellerResolve` | Address nobody held. Identity taken from the passenger or request payload. |
 | — | `Active` | `profileTravellerCreate` | An agent asserting a profile. Rejected `422` if `email`, `name` or `surname` is absent. |
 | — | `Active` | `profileTravellerImport` | CSV roster. Rows failing the `Active` invariant land `Provisional` rather than failing the import. |
+| `Provisional` | `Active` | `profileTravellerImport` | A re-import that matches an existing `Provisional` row promotes it: an import is the agency asserting its roster, which is the review the row was waiting for. An `Active` or `Inactive` row is left where an agent placed it. |
 | `Provisional` | `Active` | `profileTravellerUpdate` | Explicitly, or implicitly on the first agent edit that satisfies the invariant. |
 | `Provisional` | `Inactive` | `profileTravellerUpdate` | A minted profile the agency does not want offered but cannot delete. |
 | `Active` | `Inactive` | `profileTravellerUpdate` | |
 | `Inactive` | `Active` | `profileTravellerUpdate` | Deliberate reactivation. |
-| `Inactive` | `Active` | `profileTravellerResolve` | Automatic — they are on a new booking or request. |
+| `Inactive` | `Active` | `profileTravellerResolve` | Automatic — they are on a new booking or request. Only when the profile satisfies the `Active` invariant; an `Inactive` profile missing a name or surname is left exactly as the agent placed it, because resolution must not put a profile into a status it cannot satisfy. |
 | — | `Active` | `profileCompanyCreate` | Companies are created live. |
 | `Active` | `Inactive` | `profileCompanyUpdate` | |
 | `Inactive` | `Active` | `profileCompanyUpdate` | |
@@ -279,6 +367,9 @@ table is invalid** and MUST be rejected with `409 Conflict`.
 - **Nothing auto-`Inactive`s.** No sweep, no inactivity clock. A profile going quiet is
   not the same as an agency deciding to withdraw it, and guessing produces a roster that
   silently loses people.
+- **Nothing is created `Inactive`.** A profile is created live — `Active`, or `Provisional`
+  — and withdrawn afterwards. A create naming `Inactive` is a `422`, for travellers and
+  companies alike.
 
 ## Associations — the normative table
 
@@ -322,6 +413,67 @@ agency's book of business. Two guards:
 
 Past bookings and proposals do **not** follow the move. They record what was true then.
 
+## The roster ↔ bookings link, as the order carries it
+
+The association table above says an order passenger points at zero or one traveller and
+an order at zero or one company. This section says how a client sees that, because a
+roster nobody can reach from a booking is an island.
+
+### What the order says
+
+| Field | Where | Notes |
+|---|---|---|
+| `companyID` | on the order (`AirOrderRetrieveResponse`, and every order-shaped response) | The company given on create, absent otherwise. Read-only: set at booking, never changed. |
+| `passengers[].travellerId` | on each passenger | The profile the platform resolved for this passenger, absent when nobody on the roster matches. **Read-only**: `Passenger` is also the create body's shape, and the field is ignored on input — a link is never asserted by a client, it follows from the roster. |
+
+Neither carries a name. A name is a lookup, and `/v2/profiles/companies/{id}` and
+`/v2/profiles/travellers/{id}` already answer it; a front end shows the pair per
+[PRESENTATION.md](PRESENTATION.md) and resolves the name itself.
+
+### How a passenger becomes linked — and why "Add to roster" is a create
+
+**The link is resolved by email, and re-resolved on every re-persist.** AGW API V2 links
+at booking (creating a `Provisional` profile when the order names a company and nobody
+holds the address), and again whenever a flow re-persists the order-view it rebuilt from
+the airline's answer — issue, update, add seats or services, and a live retrieve. The
+re-link **adopts only profiles that already exist**, never creates one (a read must not
+have a side effect on the roster), and an order booked *for a company* may only adopt a
+profile held by *that company*; an order without one adopts across the agency when the
+address is unique there. A passenger already linked is left alone.
+
+So a front end never writes a link. **"Add to roster" on an unlinked passenger is
+`profileTravellerCreate`** — the agent asserting a profile, `Active`, filled from the
+passenger (its email above all), in the order's company when the order names one — after
+which a re-read of the order finds the passenger linked. A profile created in a different
+company than the order's will not link, by the rule above; a client preselects the
+order's company for that reason.
+
+There is deliberately **no unlink**: hub's passenger upsert keeps a stored link when the
+incoming one is empty (a `NULL` there always means "not looked up", never "remove"), so
+the only way a link goes is with the profile (`SET NULL`).
+
+### Email domains resolve a company
+
+A company's `domains[]` exist to answer one question: **whose address is this?** A domain
+belongs to exactly one company across the platform, so `ada@example.com` names at most one
+company — the one claiming `example.com`. Two places ask:
+
+- **The traveller form.** While an agent types an address for a *new* profile and has not
+  picked a company, the form asks `profileCompanyList` with `domain=` and pre-selects the
+  one company it names, saying so. The agent can still change it; a company the agent has
+  already picked is never overridden.
+- **A booking made for nobody in particular.** The creating link at order time looks across
+  the agency first, as before. When nobody holds the address, the address's domain is looked
+  up; if it names one *Active* company of the agency, the passenger is resolved inside it —
+  minting the `Provisional` profile there, exactly as a booking made *for* that company
+  would have. A domain nobody claims leaves the passenger unlinked, as before. The order's
+  own `companyID` is **not** set from this: which company a booking was made for is a fact
+  about the booking, and this is a fact about the person.
+
+The non-creating re-link never consults domains — a read must not decide anybody's company.
+`Inactive` companies do not claim addresses for new profiles: a withdrawn corporate must not
+keep growing a roster.
+
 ## Validations
 
 Each row says who enforces it and what a violation returns.
@@ -340,6 +492,9 @@ Each row says who enforces it and what a violation returns.
 | `birthdate` and `documents[].expirationDate` ISO 8601 `YYYY-MM-DD` | `422` | AGW API V2 |
 | Target profile outside the calling agency | `404` | hub, in SQL |
 | Any transition absent from the table above | `409` | hub |
+| A status outside the declared set | `422` | hub, at the request boundary (enum) and again by the FK on the taxonomy table |
+| Delete a traveller a proposal still names | `409` | hub, mapping `proposals_traveler_id_fkey` |
+| Delete a company that still holds travellers | `409` | hub, mapping `travelers_company_id_fkey` |
 
 **`email` is optional in the data model and required on create.** Both are correct: rows
 predating this spec, and rows from CSV imports, legitimately carry no address, and the
@@ -377,10 +532,19 @@ Where deletion is genuinely wanted, two conflicts are real and MUST be reported 
 | Delete a traveller referenced by any proposal | `409` — naming the proposal |
 | Delete a company that still holds travellers | `409` — naming the count |
 
-Both are `ON DELETE RESTRICT` at the database, so the constraint is already enforced.
-What is missing is the mapping: the violation currently surfaces as an untyped `500`.
-A `409` with a message an agent can act on is required before delete is exposed to
-anybody. See *Known gaps*.
+Both are `ON DELETE RESTRICT` at the database, and both violations are mapped to a `409`
+whose detail says what to do instead (deactivate the traveller; move or delete the roster,
+or deactivate the company). Delete answers `204`. Shipped in [hub#42](https://github.com/AirGateway/hub-api-v2/pull/42).
+
+Neither message literally carries a count. The counts ride on the rows instead — the
+roster size on every company as `travellerCount`, the number of proposals naming a person
+on every traveller as `proposalCount` — precisely so a client can say it **before** trying.
+
+**A client that knows the count MUST not offer the delete.** BookingPad greys "Delete
+permanently" on a company whose `travellerCount` is not zero and on a traveller whose
+`proposalCount` is not zero, and quotes the count back if the action is reached anyway.
+Letting an agent confirm a deletion the API is guaranteed to refuse is a worse refusal
+than a greyed item with the reason on it. The `409` stays as the backstop for a stale row.
 
 ## The layer contract
 
@@ -392,7 +556,7 @@ on demand.
 | Layer | Where the names live | Rule |
 |---|---|---|
 | **hub-api-v2** | `domain/traveler.go`, `domain/company.go` | The single place the taxonomy is edited. Guards use the declared constants, never a string literal. |
-| **hub persistence** | `travelers.status`, `companies.status` and their taxonomy tables | FK-enforced. Requires a migration — neither column exists today. |
+| **hub persistence** | `public.travelers.status`, `public.companies.status`, referencing `public.traveler_statuses` and `public.company_statuses` | FK-enforced. Migration `20260908081918_profiles_add_status` ([hub#42](https://github.com/AirGateway/hub-api-v2/pull/42)). Travellers were backfilled by the `Active` invariant; companies to `Active`. |
 | **hub tests** | `testdata/database/seeds/` | The harness does **not** run start-up reconciliation, so a new status needs a matching seed row or every test touching it fails. |
 | **agw-api-v2** | the `status` enums in `specs/ndcjsonapiv2.openapi.yaml` under `/v2/profiles` | Mirrors hub's sets. Never writes one hub does not declare. |
 | **BookingPad** | `features/profiles/models/` | Mirrors hub's sets. Replaces the current boolean `active` on both profile models. Labels may differ from stored values; stored values may not. |
@@ -420,19 +584,30 @@ of guessing. Where hub already has a route, it is marked as such and must not ch
 | `GET /agw/travellers/by-email` | **Exists** | Traveller-scoped requests. Not used by `/v2/profiles` |
 | `POST /agw/travellers/resolve` | **Exists** | Booking → profile linking. Not used by `/v2/profiles` |
 | `GET /agw/travellers` | **Exists** — shipped in [hub#29](https://github.com/AirGateway/hub-api-v2/pull/29) | Traveller list, and BookingPad's traveller predictive search |
-| `POST /agw/travellers` | **MISSING** | Add a traveller |
-| `PATCH /agw/travellers/{id}` | **MISSING** | Edit a traveller |
-| `DELETE /agw/travellers/{id}` | **MISSING** | Remove a traveller — blocked anyway, see Known gaps |
+| `POST /agw/travellers` | **Exists** — [hub#40](https://github.com/AirGateway/hub-api-v2/pull/40) | Add a traveller |
+| `PATCH /agw/travellers/{id}` | **Exists** — [hub#40](https://github.com/AirGateway/hub-api-v2/pull/40); `status` honoured since [hub#42](https://github.com/AirGateway/hub-api-v2/pull/42) | Edit, deactivate, reactivate a traveller |
+| `DELETE /agw/travellers/{id}` | **Exists** — [hub#42](https://github.com/AirGateway/hub-api-v2/pull/42) | Remove a traveller. `409` while a proposal names them |
 | `GET /agw/companies` | **Exists** — shipped in [hub#29](https://github.com/AirGateway/hub-api-v2/pull/29) | Company list, and BookingPad's company predictive search |
 | `GET /agw/companies/{id}` | **Exists** — shipped in [hub#29](https://github.com/AirGateway/hub-api-v2/pull/29) | Company detail |
-| `POST /agw/companies` | **MISSING** | Add a company |
-| `PATCH /agw/companies/{id}` | **MISSING** | Edit a company |
-| `DELETE /agw/companies/{id}` | **MISSING** | Remove a company — blocked anyway, see Known gaps |
+| `POST /agw/companies` | **Exists** — [hub#42](https://github.com/AirGateway/hub-api-v2/pull/42) | Add a company. The consumer is derived from `agency_id`, never taken from the caller |
+| `PATCH /agw/companies/{id}` | **Exists** — [hub#42](https://github.com/AirGateway/hub-api-v2/pull/42) | Edit, deactivate, reactivate a company |
+| `DELETE /agw/companies/{id}` | **Exists** — [hub#42](https://github.com/AirGateway/hub-api-v2/pull/42) | Remove a company. `409` while it holds travellers |
+| `GET /agw/companies/{company_id}/remarks` | **Exists** — [hub#49](https://github.com/AirGateway/hub-api-v2/pull/49); singular since [hub#55](https://github.com/AirGateway/hub-api-v2/pull/55) | The company's remark as a one-item list. Unpaged. `404` for a foreign company, never an empty list |
+| `POST /agw/companies/{company_id}/remarks` | **Exists** — [hub#49](https://github.com/AirGateway/hub-api-v2/pull/49); singular since [hub#55](https://github.com/AirGateway/hub-api-v2/pull/55) | Add the company's remark. `422` `MsgCompanyRemarkAlreadyExists` if one already exists — unconditionally, not only when a flag is being set |
+| `GET /agw/companies/{company_id}/remarks/{remark_id}` | **Exists** — [hub#49](https://github.com/AirGateway/hub-api-v2/pull/49) | The remark. `404` for a remark attached to another company |
+| `PATCH /agw/companies/{company_id}/remarks/{remark_id}` | **Exists** — [hub#49](https://github.com/AirGateway/hub-api-v2/pull/49); two flags since [hub#55](https://github.com/AirGateway/hub-api-v2/pull/55) | Sparse edit of template, `neededOnCreation`, `neededOnIssuance` — no `position`, and no name since [hub#71](https://github.com/AirGateway/hub-api-v2/pull/71): the remark is named for the company, and a company rename cascades onto it |
+| `DELETE /agw/companies/{company_id}/remarks/{remark_id}` | **Exists** — [hub#49](https://github.com/AirGateway/hub-api-v2/pull/49) | Detach; orphaned definition deleted. `204` |
 
-**The two listings were the priority, and they have landed.** They are what a picker
-needs, they are pure reads, and they were the only two blocking a booking from being
-snapped to a profile at all. What remains missing is the writes, which block only the
-Profiles management screen — not the predictive search, and not a booking.
+**Every route in the inventory exists.** The listings landed first (they are what a
+picker needs); the traveller writes followed; the status column, the company writes and
+both deletes landed together in [hub#42](https://github.com/AirGateway/hub-api-v2/pull/42); the company remark templates in
+[hub#49](https://github.com/AirGateway/hub-api-v2/pull/49); the company singular-remark rule and the
+`neededOnIssuance` flag in [hub#55](https://github.com/AirGateway/hub-api-v2/pull/55). Nothing under `/v2/profiles`
+calls a route hub does not serve. The admin console's `/admin/companies/{company_id}/remarks`
+is the same service behind a different door and is not scoped by agency; `/v2` never calls it.
+
+The agency's own remark templates are a separate sub-resource, `/agw/agencies/{agency_id}/remarks`,
+under `/v2/agency` rather than `/v2/profiles` — see [REMARKS.md](REMARKS.md#agency-remark-templates).
 
 ### Rules that hold for every route
 
@@ -449,7 +624,12 @@ Profiles management screen — not the predictive search, and not a booking.
   inexpressible (see Known gaps).
 - **Envelopes are hub's own.** A single item is `{"data": {…}}`. A listing is
   `{"data": [ … ], "metadata": {"current_page", "page_size", "total_pages",
-  "total_records"}}`. A `DELETE` answers `204` with no body.
+  "total_records"}}`. A `DELETE` answers `204` with no body. A company row carries
+  `traveler_count` on the agency-scoped reads.
+- **An array query parameter is one comma-separated key**, `status=Provisional,Active`,
+  because that is how hub's Huma router reads it. Repeating the key makes Huma read only
+  the first value, which silently narrows a two-status filter to one. agw-api-v2 encodes it
+  that way ([agw-api-v2#75](https://github.com/AirGateway/agw-api-v2/pull/75)).
 - **Bodies are snake_case**, matching hub's existing conventions and its
   `responses.Traveler` / `responses.Company` shapes.
 - **`PATCH` is absent-means-untouched.** A key that is not present is not edited; a key
@@ -460,7 +640,7 @@ Profiles management screen — not the predictive search, and not a booking.
 
 Both listings take `page` and `limit` (**`limit`, not `pageSize`** — hub's own name).
 
-`GET /agw/travellers` additionally takes, all optional, all AND-ed:
+`GET /agw/travellers` additionally takes, all optional, all AND-ed with each other:
 
 | Parameter | Meaning |
 |---|---|
@@ -469,19 +649,48 @@ Both listings take `page` and `limit` (**`limit`, not `pageSize`** — hub's own
 | `email` | Match on email |
 | `name` | Match on first name |
 | `surname` | Match on surname |
-| `status` | Repeatable. Deferred with the status column — see below |
+| `search` | **One term matched against `name`, `surname`, `email` and `traveler_code` at once — OR-ed across them.** The only OR on the surface. AND-ed with every other parameter |
+| `status` | Comma-separated. Applied in SQL before the page is counted and sliced |
 
-`GET /agw/companies` additionally takes `name` (match on name) and the same repeatable
+`GET /agw/travellers`' metadata carries **`total_by_status`** — every declared status present, zero
+included, counted over the agency (or the one traveller the request came in as) and *unaffected
+by the filters*; shipped in [hub#53](https://github.com/AirGateway/hub-api-v2/pull/53). A hub build
+that does not count omits it, and agw-api-v2 then omits `totalByStatus` rather than sending zeros.
+
+`GET /agw/companies` additionally takes `name` (match on name), `domain` (**exact**, case-insensitive
+match on a claimed email domain — at most one row, since a domain belongs to one company; shipped in
+[hub#52](https://github.com/AirGateway/hub-api-v2/pull/52)) and the same comma-separated
 `status`.
 
-`name`, `surname` and `email` back a **predictive search**, so they MUST be
+`name`, `surname`, `email` and `search` back a **predictive search**, so they MUST be
 case-insensitive partial matches, not equality. This is the one place where getting the
 matching semantics wrong still returns `200` and simply looks broken to an agent.
 
-### The two listings can ship before the `status` column
+### `search` is what a search box sends; the field filters are not
 
-`status` is normative in this document but no column exists yet, and **the read routes
-do not have to wait for it.** agw-api-v2 already derives a traveller's status when hub
+The three field filters exist for a caller that knows which column it wants — the
+passenger form's predictive search asks for `name` *or* `surname` depending on which box
+the agent is typing in. A **single search box** does not know, and MUST send `search`.
+
+It MUST NOT send its term as `name`, `surname` and `email` together. Those three are
+AND-ed, so that asks for a person whose given name, family name *and* address all contain
+the term — i.e. somebody whose surname contains their first name. BookingPad's Profiles
+screen did exactly this and found nobody for any ordinary name. See *Known gaps*.
+
+AGW API V2 exposes the same parameter as `search` on `GET /v2/profiles/travellers`, with
+the same semantics, and forwards it to hub unchanged.
+
+### The two listings shipped before the `status` column (historical, kept for the rule it taught)
+
+**Superseded by [hub#42](https://github.com/AirGateway/hub-api-v2/pull/42) and [agw-api-v2#75](https://github.com/AirGateway/agw-api-v2/pull/75):** hub filters `status` in SQL and
+agw-api-v2 forwards it. One thing survives from this section as live behaviour — because
+the two services deploy independently, agw-api-v2 **retries a listing without `status`
+when hub answers a `422` to it**, and applies the filter locally against the derived
+status, exactly as below. That makes the deploy order irrelevant, which is the lesson of
+this whole section.
+
+`status` was normative in this document before the column existed, and **the read routes
+did not have to wait for it.** agw-api-v2 already derives a traveller's status when hub
 sends none — complete → `Active`, otherwise `Provisional` — and defaults a company's to
 `Active`, so a listing that omits `status` entirely is decoded correctly.
 
@@ -559,15 +768,23 @@ Deliberate, tracked, and never precedent.
 
 | Gap | Status |
 |---|---|
-| **Neither `status` column exists.** `public.travelers` and `public.companies` have no status column and no taxonomy table. Every status in this document is normative but unimplemented; BookingPad's profile models currently carry a boolean `active` instead, and the migration must map existing rows — a row satisfying the `Active` invariant becomes `Active`, everything else becomes `Provisional`. | Open |
+| **Neither `status` column existed.** `public.travelers` and `public.companies` had no status column and no taxonomy table, so every status in this document was normative but unimplemented and agw-api-v2 derived one on read. Closed by [hub#42](https://github.com/AirGateway/hub-api-v2/pull/42): both columns, both taxonomy tables reconciled from `domain.TravelerStatuses` / `domain.CompanyStatuses` at start-up, existing travellers backfilled by the `Active` invariant and companies to `Active`. | Closed |
 | **`frequentFlyerNumbers[].alliance` is wrong and must become `airlineCode`.** A booking's `fqtvInfo` names a carrier (`airlineId: JU`) and an account number; an alliance cannot be sent to an airline, so the stored field cannot populate the booking field it exists for. Needs a migration in hub and a corresponding change on the Air surface. | Open |
-| **Delete returns `500`, not `409`.** Hub's traveller and company deletes wrap the FK violation and return it untyped, so deleting a traveller with a proposal — or a company with travellers — reaches the agent as an internal error. Delete MUST NOT be exposed on `/v2/profiles` until this is mapped. | Open |
-| **`/agw/travellers/{id}` applies no tenancy check.** It reads by id with no agency scope. Acceptable while its only callers are proposal hydration and booking links; a hard blocker for a public endpoint. | Open |
-| **An agency-wide traveller list is not expressible.** `travelers.List` filters on `company_id` and `email` only, with no join to `companies.agency_id`, so "every traveller my agency can see" cannot be asked. | Open |
+| **Delete returned `500`, not `409`.** Hub's traveller delete wrapped the `proposals_traveler_id_fkey` violation untyped. Closed by [hub#42](https://github.com/AirGateway/hub-api-v2/pull/42): both `/agw` deletes exist, both violations are `409`s that say to deactivate instead, and `/v2/profiles` delete is live. | Closed |
+| **`/agw/travellers/{id}` applied no tenancy check.** It read by id with no agency scope. Closed in [hub#29](https://github.com/AirGateway/hub-api-v2/pull/29): `agency_id` is applied as a SQL predicate when given, and every `/v2/profiles` call gives it. The unscoped read remains for the internal callers only. | Closed |
+| **An agency-wide traveller list was not expressible.** Closed in [hub#29](https://github.com/AirGateway/hub-api-v2/pull/29): `GET /agw/travellers` joins `travelers.company_id → companies.agency_id`. | Closed |
 | **`travellerCode` has no uniqueness index.** The rule is normative above; the index does not exist. | Open |
 | **`gender`, `title` and `documentType` are unpinned on the Air surface**, and inconsistent within its own spec. Profiles defer to whatever that surface accepts until a separate PR pins them. | Open |
 | **The profile predictive search was broken in BookingPad, and this was why.** `/v2/profiles` shipped on AGW API V2 ([agw-api-v2#61](https://github.com/AirGateway/agw-api-v2/pull/61)) against hub routes that did not exist: `GET /agw/travellers` (list) and every `/agw/companies` route. An unrouted call falls through to Go's `ServeMux`, which answers a bare `404 page not found`, so an agent saw **"Profile not found."** on every keystroke. Closed by [hub#29](https://github.com/AirGateway/hub-api-v2/pull/29), which serves both listings. | Closed |
 | **A `404` from a missing route used to be indistinguishable from a missing profile.** Any `404` mapped to `AGW_profile_not_found`, whose detail is "Profile not found." — a plausible business answer for a routing failure, which sent everyone looking at data instead of at hub's routing table. [agw-api-v2#63](https://github.com/AirGateway/agw-api-v2/pull/63) now treats a `404` with no readable error body as a `500` naming the route. It makes the failure honest; it does not make the search work. | Fixed in agw-api-v2, root cause open |
 | **agw-api-v2 sent hub the `status` filter hub is required to refuse.** The rejection clause above was written as hub's obligation alone, so hub returned the mandated `422` while agw kept forwarding the parameter — and agw's service layer *substitutes* a default (`[Active]`, or `[Provisional, Active]`) when a caller names no status, so every company and traveller listing carried one. Both listings failed 100% of the time, including BookingPad's Company picker opened with an empty search box. Compounded by the `422` mapping: it reached agents as "This profile is missing a field it needs." Closed by [agw-api-v2#66](https://github.com/AirGateway/agw-api-v2/pull/66) — agw omits `status` and filters on the derived status itself. The corollary is now normative above. | Fixed |
 | **BookingPad's company picker is served by a mock, not by this contract.** `companiesMockInterceptor` is unconditionally active on `main` and `sandbox` and answers `GET /v2/profiles/companies` with eleven hardcoded companies carrying invented UUIDs. So the company search *appears* to work while offering rows no `company_id` in hub matches. Deliberate — it keeps the flow demoable — and it must be removed in the same PR that points the picker at the real endpoint. Until then, a booking snapped to a company from that list is snapped to a company that does not exist. | Open, deliberate |
-| **The profile WRITES are still missing in hub**: `POST`/`PATCH`/`DELETE` on `/agw/travellers` and on `/agw/companies`. The Profiles management screen needs them; the predictive search and the booking snap do not. The read side landed in [hub#29](https://github.com/AirGateway/hub-api-v2/pull/29). | Open |
+| **The profile WRITES were missing in hub**: `POST`/`PATCH`/`DELETE` on `/agw/travellers` and on `/agw/companies`. The read side landed in [hub#29](https://github.com/AirGateway/hub-api-v2/pull/29), the traveller create and update in [hub#40](https://github.com/AirGateway/hub-api-v2/pull/40), and the company writes, both deletes and the status writes in [hub#42](https://github.com/AirGateway/hub-api-v2/pull/42). | Closed |
+| **BookingPad's company remarks were a mock, and the Remarks tab rendered nothing.** The order form's "Company remarks" section was filled from a hardcoded template served outside production (`company-remark-template.mock.ts`), so every dev booking carried a company remark whose id matched nothing in hub, and the templates an agency configured for a corporate — through the admin console only — never reached the agent booking for it. Closed by exposing the templates as a sub-resource of the company through all three layers: [hub-api-v2#49](https://github.com/AirGateway/hub-api-v2/pull/49) (`/agw/companies/{company_id}/remarks`, agency-scoped), [agw-api-v2#85](https://github.com/AirGateway/agw-api-v2/pull/85) (`/v2/profiles/companies/{id}/remarks`, the `409` for a second mandatory template), [bookingpad-app-v2#45](https://github.com/AirGateway/bookingpad-app-v2/pull/45) (Remarks tab with add / edit / require / delete, per-company templates in the booking flow, mock deleted). Deploy order is hub → agw → BookingPad: an agw build without the route reports a bare `404` as "route not implemented" (`500`), never as a missing profile. | Closed |
+| **Provisional profiles appeared by magic, and there was no queue.** Every booking with an unknown address minted one; no listing said how many awaited review, no row said where one came from, and reviewing meant opening the form and saving. Closed by `totalByStatus` on the listing and `firstOrderId` on the row ([hub-api-v2#53](https://github.com/AirGateway/hub-api-v2/pull/53), [agw-api-v2#89](https://github.com/AirGateway/agw-api-v2/pull/89)) and BookingPad's status chips with counts, "Mark as reviewed" and the source-booking link ([bookingpad-app-v2#49](https://github.com/AirGateway/bookingpad-app-v2/pull/49)). | Closed |
+| **Nothing the agent typed for a passenger reached the roster.** A full passenger with passport and phone was booked and then evaporated; the minted Provisional profile carried only what resolve took (name, address). Closed by "Save to ⟨Company⟩ roster" on the reservation step ([bookingpad-app-v2#49](https://github.com/AirGateway/bookingpad-app-v2/pull/49)): the minted profile is promoted to `Active` with the passenger's data once the order exists. No API change: `passengers[].travellerId` (agw-api-v2#87) and `profileTravellerUpdate` were enough. | Closed |
+| **Domains were stored, labelled "Verified", and did nothing.** Nothing verified them and nothing read them; the only rule was the uniqueness index. Closed by giving them their job: `domain` on the company listing ([hub-api-v2#52](https://github.com/AirGateway/hub-api-v2/pull/52), [agw-api-v2#88](https://github.com/AirGateway/agw-api-v2/pull/88)), the traveller form's pre-selection and the "Email domains" label ([bookingpad-app-v2#48](https://github.com/AirGateway/bookingpad-app-v2/pull/48)), and the domain fallback of the creating link for company-less bookings (agw-api-v2#88). Verification itself — proving an agency controls a domain — remains unbuilt and unpromised. | Closed |
+| **The order response said nothing about the roster.** Hub stored and sent `company_id` on the order and `traveler_id` on every passenger since the columns existed, and agw-api-v2 decoded both into its domain — and dropped both in the adapter that builds every order response. So BookingPad's order page could show neither the company a booking was for nor which passengers were already on the roster, and could not offer "Add to roster". Closed by [agw-api-v2#87](https://github.com/AirGateway/agw-api-v2/pull/87) (`companyID`, `passengers[].travellerId`) and [bookingpad-app-v2#47](https://github.com/AirGateway/bookingpad-app-v2/pull/47) (company chip in the order header, per-passenger "View profile" / "Add to roster"). No hub change was needed. | Closed |
+| **The order listing cannot be filtered by company or traveller id.** `GET /v2/air/orders/list` narrows by traveller only through `Ag-Traveller`; hub's `GET /agw/orders` has `traveller_id` but no `company_id`. "Trips" on a traveller and "Bookings" on a company wait on this. | Open |
+| **A stored passenger→traveller link cannot be removed.** Deliberate: the only writer is the whole-order upsert, whose `coalesce` keeps a link the incoming view does not carry. Removing a wrong link means deleting the wrong profile (`SET NULL`) or repointing it by re-persisting with the right one. | Open, deliberate |
+| **The roster search on BookingPad's Profiles screen matched almost nobody.** The screen has one box and sent its term as `name`, `surname` and `email` at once; agw-api-v2 forwarded all three; hub AND-s them in SQL. Searching "Alex" therefore required a surname containing "alex". Nothing returned an error — `200` and an empty table, which reads as "we hold nobody by that name". The predictive search on the passenger form was unaffected, because it sends one field at a time. Closed by adding `search` — OR-ed across name, surname, email and traveller code, AND-ed with everything else — through all three layers: [hub-api-v2#46](https://github.com/AirGateway/hub-api-v2/pull/46), [agw-api-v2#81](https://github.com/AirGateway/agw-api-v2/pull/81), [bookingpad-app-v2#39](https://github.com/AirGateway/bookingpad-app-v2/pull/39). Deploy order is hub → agw → BookingPad: a layer that does not yet know `search` ignores it and answers an unfiltered `200`, which is the wrong-answer failure this file already forbids for `status`. | Closed |
