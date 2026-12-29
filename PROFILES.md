@@ -183,7 +183,7 @@ is gone when it is. The container is named for the container.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `id` | UUID | issued | The `public.remarks` primary key, plain — not a minted handle, see [IDS.md](IDS.md). |
+| `id` | string | issued | `rmk-` plus the `public.remarks` primary key without dashes. Requests also accept the bare UUID. See [IDS.md](IDS.md#a-platform-key-takes-a-prefix-not-a-hash). |
 | `name` | string(255) | response-only | **Always the company's name**, kept in step on every company rename. A `name` sent on create or update is accepted and ignored — deprecated, kept only so older clients still validate. |
 | `template` | string | no | The `{placeholder:type}` text, **stored verbatim** — its placeholders and line breaks ARE the remark. Empty is a legitimate configured state (a name-only placeholder), so it is always returned, as `""`. Cleared with `""`, never `null`. |
 | `neededOnCreation` | boolean | no, default `false` | Must be filled before an order for this company can be **created** (hold or create-and-issue). See [REMARKS.md](REMARKS.md#mandatory-templates). |
