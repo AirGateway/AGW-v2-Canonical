@@ -154,6 +154,7 @@ BookingPad v1 gave them, so a v1 template works unchanged.
 | `psg-index` | the passenger's 1-based position, zero-padded to three digits (`001`) — in a ticket block, the ticketed passenger's | loop blocks only |
 | `psg-sales-price` | the passenger's base fare plus taxes, two decimals, no currency (`412.35`) — in a ticket block, the ticketed passenger's | loop blocks only |
 | `ticketNumber` | the ticket's number as the order carries it: 13 digits, no separator ([IDS.md](IDS.md)) | ticket block only |
+| `ticket-full-number` | the complete ticket number in one fixed format, `AAA-SSSSSSSSSS` (`057-1438027556`): `airlineCodeTicket`, a dash, `ticketSerialNumber` | ticket block only |
 | `airlineCodeTicket` | the first three digits of the ticket number — the airline's accounting code — separators ignored | ticket block only |
 | `ticketSerialNumber` | the digits after those three, separators ignored | ticket block only |
 
@@ -179,8 +180,8 @@ BookingPad v1 gave them, so a v1 template works unchanged.
   `057 1438027556` and `0571438027556` all give `057` / `1438027556` — and
   `ticket-full-number` `057-1438027556`; a 14-digit number keeps its last digit in the
   serial. A value with fewer than four digits gives none of the three. Use
-  `ticket-full-number` when the back office expects one format; `ticketNumber` passes
-  on the airline's.
+  `ticket-full-number` when the back office expects the dash; `ticketNumber` carries
+  none.
 - **Adding a token is a spec change.** A front end MUST NOT resolve a token this table
   does not list; anything else is a text input the agent fills.
 
