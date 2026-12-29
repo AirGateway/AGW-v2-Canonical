@@ -25,11 +25,11 @@ makes the thing unquotable. The pair is the unit.
 | Item | Field shown | Affordance | Target / content |
 |---|---|---|---|
 | **Order** | the AGW order id (`orderID`) | **link** | the order in BookingPad — `/orders/:orderId` |
-| **User** (agency agent) | the AGW user id (`id` from `agencyAgentList`) | **hover** | the user's full name — see *Known non-conformance* |
+| **User** (agency agent) | the user's **email** — see *Known non-conformance* | **hover** | the AGW user id (`id` from `agencyAgentList`) |
 | **Agency** | the agency **name** (`agency` on an order) — the name is how the platform addresses an agency (`Ag-Agency`) | none on an order yet — see *Known non-conformance* | — |
 | **Proposal** | the proposal id (`id`) | **link** | the proposal in Proposals — `/proposals/:proposalId` |
 | **Company** (profile) | the company **name** — see *Known non-conformance* | **link** | the company's page in Profiles — `/profiles/company/:companyId` |
-| **Traveller** (profile) | the traveller's **full name** — see *Known non-conformance* | **link** | the Profiles roster with that profile open — `/profiles/traveller?traveller=:travellerId` |
+| **Traveller** (profile) | the traveller's **full name** — see *Known non-conformance* | **link** | the traveller's page, which is also where the profile is edited — `/profiles/traveller/:travellerId` |
 
 More items will be added here. One item is one row; see *Adding an item*.
 
@@ -62,6 +62,14 @@ More items will be added here. One item is one row; see *Adding an item*.
   environment's configured base URL. Never a hardcoded host: `sandbox`, staging and
   prod are different origins and a baked-in one is a bug that only shows up in
   production.
+- **A picker is not a surface that shows the item.** A predictive dropdown, or a list whose
+  rows are there to be chosen (attaching an order to a proposal, for example), may name a
+  user, a company or a traveller as plain text: a click there selects the row, and a link
+  inside it would compete with that. The exception covers only the names inside a selectable
+  row. Tables, headers and any other place that shows the item keep the pair.
+- **Remarks are excluded.** A remark is its own kind of element, defined in
+  [REMARKS.md](REMARKS.md). The rules in this file do not apply to remarks: an id, email or
+  name inside a remark is part of its text and carries no link or hover.
 - **A missing id renders as absence, not as a broken affordance.** An em dash or
   nothing at all. Never `undefined`, never an anchor whose target is a missing id.
 
@@ -82,7 +90,7 @@ gap. To add one:
 
 | Layer | What it owes |
 |---|---|
-| **`bookingpad-app-v2`** (Angular, the BookingPad web GUI) | The canonical implementation. Routes are `/orders/:orderId` (`features/orders/orders.routes.ts`), `/proposals/:proposalId` (`features/proposals/proposals.routes.ts`), `/profiles/company/:companyId` and `/profiles/traveller?traveller=:travellerId` (`features/profiles/profiles.routes.ts` — a traveller has no page of its own; the roster opens its profile dialog); link with `routerLink`, never a manual string. |
+| **`bookingpad-app-v2`** (Angular, the BookingPad web GUI) | The canonical implementation. Routes are `/orders/:orderId` (`features/orders/orders.routes.ts`), `/proposals/:proposalId` (`features/proposals/proposals.routes.ts`), `/profiles/company/:companyId` and `/profiles/traveller/:travellerId` (`features/profiles/profiles.routes.ts` — a traveller's page is their form: the profile is read and edited in one place; an older `/profiles/traveller?traveller=:travellerId` link is redirected to it); link with `routerLink`, never a manual string. |
 | **`agw-bp-app-v2`** (Expo, the BookingPad mobile app) | The same pairs, with the same identifiers. Where the mobile app has no screen for the item, it links out to the BookingPad web app through its configured base URL. |
 | **`bp-traveler-app`** | The same pairs for whatever it shows a traveller, minus anything a traveller has no business seeing. Agency-internal ids — the AGW user id above — are not traveller-facing. |
 | **AGW API V2** | Returns the identifiers the table names, under the names it names them by. A front end never derives, formats or prettifies an id to display it; see [IDS.md](IDS.md). |
@@ -94,6 +102,6 @@ Deliberate, tracked exceptions. Each is to be closed. **None is precedent.**
 | Exception | Status |
 |---|---|
 | **Company and Traveller show a name, not their id.** Profile ids are unprefixed UUIDs ([IDS.md](IDS.md) — the `public.companies` / `public.travelers` primary keys, deliberately not minted handles), and nobody quotes one to an airline or pastes one into a ticket; a UUID as the visible text would make every roster mention unreadable and quotable of nothing. The name is shown and the id travels in the link target and the accessible name (`aria-label` names the id), so it stays copyable. Closing this is an IDS decision — prefixed profile handles — not a front-end one. | Open, deliberate |
-| **A user's hover cannot show a full name, because no agent has one.** Hub's `agents` table holds an email and nothing else human-readable, so `agencyAgentList` returns `id`, `email`, `role` and `active` — and `email` is the whole of what any surface can reveal. Until hub gains a name field, the hover shows the **email**, which is the closest thing to an identity the platform has. Closing this is a hub schema change, not an API one. | Open |
+| **A user is shown by email, not by id.** No agent has a name: hub's `agents` table holds an email and nothing else human-readable, so `agencyAgentList` returns `id`, `email`, `role` and `active`. The pair is therefore inverted: the **email** is the visible text and the AGW user id is the hover, which must also be available on focus and in the accessible name. Once hub gains a name field, the id becomes the visible text and the full name the hover. Closing this is a hub schema change, not an API one. | Open, deliberate |
 | **An order shows its agency as plain text, with no link.** The order carries the agency's name (`agency`) but not its id. The agency's page in BookingPad (`/management/subagencies/:id`) needs that id, and only managers can open it. Closing this needs the agency id on the order, and an agency page every agent who can see the order may open. | Open |
 | **An order shows its booking agent as a bare email.** The order names who booked it only by email (`agent`) and carries no AGW user id, so BookingPad shows the email as plain text, with no hover. Closing this is an API change: send the agent's AGW user id beside `agent`. | Open |

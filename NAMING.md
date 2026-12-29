@@ -52,13 +52,13 @@ is no, it does not go under `air`.
 The rule is not new; it is being written down. The platform already moved two surfaces out
 of `air` for exactly this reason, and the spec still carries the reasoning:
 
-- `GET /v2/air/agency/agents` is `deprecated: true`, replaced by `GET /v2/agency/agents`,
+- `GET /v2/air/agency/agents` was replaced by `GET /v2/agency/agents` and has been removed,
   because *"an agency's roster is not air content: it does not vary by provider, offer or
   order, so it moved out of the Air namespace."*
 - [PROFILES.md](PROFILES.md) records the same call: *"profiles live under `/v2/profiles`,
   outside `air`, because no airline is involved in creating one."*
 
-Proposals are the outlier that never got the treatment. They are being brought into line.
+Proposals were the outlier. They now live under `/v2/proposals`, and the `/v2/air/proposals` paths are gone.
 
 ## Operation naming
 
@@ -129,7 +129,4 @@ deploys follow the API deploy in the same window.
 Deliberate, tracked exceptions. These are to be closed, and are **never** precedent for
 new surfaces.
 
-| Surface | Non-conformance | Status |
-|---|---|---|
-| `GET /v2/air/agency/agents` (`airAgencyAgents`) | agency roster under `air` | `deprecated: true`, replaced by `agencyAgentList`; to be removed |
-| `/v2/air/proposals*` (`airProposal*`) | container named after its contents | being renamed to `/v2/proposals*` / `proposal*`; nothing in production, so no alias is kept |
+None at the moment.
