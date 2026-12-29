@@ -512,19 +512,27 @@ This is a **change from the earlier single-selection model** and it is load-bear
   proposal, still be **held** (order status `Pending`), and not already back another
   option. Each is checked explicitly, so a rejection says which rule it broke rather than
   surfacing a database error.
-- **At most 3 offered order options per proposal.** Each is a real airline hold consuming
-  inventory and possibly attracting a fee, so the number is bounded rather than left to
-  whoever is filling the proposal. Offer options hold nothing and are not counted.
+- **There is no maximum number of options**, of either kind. How many to offer is the
+  agent's decision, and an option is never refused because of how many the proposal has.
 - This operation **attaches**; it never shops or holds. For an order option the agent
   shops and holds through the normal order flow, then attaches the result. For an offer
   option it stores the **replay record** of a search the agent already ran. This is also
   the entry point for the reverse journey: an agent finishing a booking may attach that
   order to any of their agency's proposals in `New`, `Open`, `Sent` or `Pending`.
-- **Every option carries an optional service fee**, the consultant's choice per option.
-  Empty means the agency charges none on it: nothing is shown and nothing is copied to
-  the order. A value, zero included, is added when the option is presented and copied
-  into the order's service fee when the option is booked or its order confirmed. The fee
-  is never read from the order.
+- **Every option carries an optional service fee of its own**, and the proposal an optional
+  **default service fee**. An option's **effective fee** is its own when set, otherwise the
+  proposal's default, otherwise none. It follows the default live, options offered before
+  the default was set included, and clearing an option's own fee returns it to the default.
+- **The effective fee is what counts.** With none, the agency charges nothing: nothing is
+  shown and nothing is copied to the order. A value, zero included, is added when the
+  option is presented and copied into the order's service fee when the option is booked or
+  its order confirmed. The fee is never read from the order, and a later change to the
+  default never changes a fee already written to one.
+- **Fees can be changed in `New`, `Open` and `Sent`**, with `proposalUpdate` (the default)
+  and `proposalOptionUpdate` (an option's own). From `Pending` on both are `409`, so a fee
+  does not move after the traveller agreed to it. The agency sees whether each option's fee
+  is its own or the default (`serviceFeeSource`: `Option` or `Proposal`); the traveller sees
+  only the fee, per the fee display.
 
 ## Two kinds of option
 
@@ -663,6 +671,7 @@ says they did.
 | `ProposalConfirmed` | The proposal reached `Confirmed`. Against **the actor who approved the option** — the traveller, or the agent who recorded their choice — with `details.trigger: "OrderIssued"`, `details.order` and `details.option` when the approved order's ticket confirmed it; against the agent when confirmed by hand. Never `System` and never `Task`: ticketing carries out an approval somebody gave, and the trail names them. |
 | `ProposalExpired` | The deadline fell due. `System` actor — the expiry sweep is the platform's own clock, not a task and nobody's decision. |
 | `ExpiryChanged` | The deadline was set, extended or cleared. Details carry old and new. |
+| `ServiceFeeChanged` | An agent changed the proposal's default service fee, or an option's own. Details carry `previous_service_fee` and `new_service_fee`, and `option` when it is an option's. Visible to the agency only. |
 | `NoteAdded` | An internal free-text note. The agency talking to itself. |
 | `TravellerMessaged` | An agent wrote **to the traveller**. Kept apart from `NoteAdded` because the trail is evidence an agency shows that customer, so which of the two it was has to be legible. |
 | `AgencyMessaged` | The traveller wrote **to the agency**. The other half of `TravellerMessaged`, and the reason the trail needs no separate messages resource: the pair *is* the thread, each entry carrying its text in `details.message`, and the direction is legible from the action alone rather than inferred from the actor. Both are visible to both sides. |
