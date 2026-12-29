@@ -14,9 +14,8 @@ calls things, what it is allowed to do to them, and how an agent sees them.
 
 ## [ORDER-STATE-MACHINE.md](ORDER-STATE-MACHINE.md) — order lifecycle
 
-- The **10 canonical order statuses** (`Pending`, `Issued`, transitional `Started`,
-  terminal `Completed` and the other terminal statuses, and the recoverable
-  `Blocked`/`Unknown`).
+- The **12 canonical order statuses** (`Pending`, `Issued`, terminal EXIT
+  statuses, transitional `PartFlown`, and the recoverable `Blocked`/`Unknown`).
 - The **Workflows → Transitions → Events** contract table — the exhaustive,
   normative list of valid `(from, to)` pairs and the event each one emits.
 - **One diagram per workflow**, not a single aggregate: each drawing carries the
@@ -27,9 +26,8 @@ calls things, what it is allowed to do to them, and how an agent sees them.
   requests are `camelCase` (`airOrderCreate`). Because a workflow is named after
   its terminating request, case is the only thing that tells them apart — and it
   is normative.
-- **Two worlds, one experience**: ticketful orders move to `Started`/`Completed` on
-  their coupon statuses, ticketless orders on their flight schedule; both read the same.
-- The **coupon model** behind ticketful travel states and the per-ticket flown detail.
+- The **coupon model** used to derive the flown EXIT statuses
+  (`AllFlown`, `SomeFlown`, `AllNoShow`).
 - The **`airOrderChangeNotif`** inbound callback and its canonical `TYPE` enum
   (informational only — never a status change).
 - The **API Requester** layer: how provider-specific request sequences collapse
@@ -110,8 +108,6 @@ calls things, what it is allowed to do to them, and how an agent sees them.
 - The rule: **a remark is the agency's own text, carried on an order.** The platform
   supplies a language and fills in what it already knows; it never decides what a
   remark says and never reformats it. A template's line breaks are the PNR's.
-- A remark **may be copied to an airline that accepts remarks**, with the operation that
-  books or pays for the order, never with the write.
 - The **two kinds** — `agencyRemarks` and `companyRemarks`, at most one of each per
   order, same language and same wire shape, differing only in where the templates come
   from. **Company templates are authored by the agency itself** in Profiles, which is
