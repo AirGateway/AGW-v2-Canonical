@@ -14,8 +14,9 @@ calls things, what it is allowed to do to them, and how an agent sees them.
 
 ## [ORDER-STATE-MACHINE.md](ORDER-STATE-MACHINE.md) — order lifecycle
 
-- The **12 canonical order statuses** (`Pending`, `Issued`, terminal EXIT
-  statuses, transitional `PartFlown`, and the recoverable `Blocked`/`Unknown`).
+- The **10 canonical order statuses** (`Pending`, `Issued`, transitional `Started`,
+  terminal `Completed` and the other terminal statuses, and the recoverable
+  `Blocked`/`Unknown`).
 - The **Workflows → Transitions → Events** contract table — the exhaustive,
   normative list of valid `(from, to)` pairs and the event each one emits.
 - **One diagram per workflow**, not a single aggregate: each drawing carries the
@@ -26,8 +27,9 @@ calls things, what it is allowed to do to them, and how an agent sees them.
   requests are `camelCase` (`airOrderCreate`). Because a workflow is named after
   its terminating request, case is the only thing that tells them apart — and it
   is normative.
-- The **coupon model** used to derive the flown EXIT statuses
-  (`AllFlown`, `SomeFlown`, `AllNoShow`).
+- **Two worlds, one experience**: ticketful orders move to `Started`/`Completed` on
+  their coupon statuses, ticketless orders on their flight schedule; both read the same.
+- The **coupon model** behind ticketful travel states and the per-ticket flown detail.
 - The **`airOrderChangeNotif`** inbound callback and its canonical `TYPE` enum
   (informational only — never a status change).
 - The **API Requester** layer: how provider-specific request sequences collapse
