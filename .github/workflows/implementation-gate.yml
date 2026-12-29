@@ -1,0 +1,92 @@
+name: Implementation gate
+
+# A Canonical PR describes how the platform behaves, so it merges only once the platform does.
+# Every PR names the agw-v2-specs change it belongs to, with a line in its description:
+#
+#   Spec change: <change-id>
+#
+# This check stays pending until that change is archived in AirGateway/agw-v2-specs
+# (openspec/changes/archive/<date>-<change-id>), which happens only after every code PR of the
+# change is merged. Make "implementation-gate" a required status check on main so GitHub blocks
+# the merge until then.
+#
+# A PR that belongs to no change (typo, wording, links) carries the label "no-spec-change".
+#
+# Needs the repository secret SPECS_READ_TOKEN: a fine-grained token with read access to the
+# contents of AirGateway/agw-v2-specs (that repository is private).
+#
+# Runs on every PR event, every hour (so a PR turns green soon after its change is archived),
+# and on demand; agw-v2-specs may also fire a repository_dispatch "spec-change-archived".
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+  repository_dispatch:
+    types: [spec-change-archived]
+
+permissions:
+  statuses: write
+  pull-requests: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        env:
+          SPECS_READ_TOKEN: ${{ secrets.SPECS_READ_TOKEN }}
+        with:
+          script: |
+            const CONTEXT = 'implementation-gate';
+            const SPECS = { owner: 'AirGateway', repo: 'agw-v2-specs' };
+            const specsToken = process.env.SPECS_READ_TOKEN;
+            const specs = specsToken ? new (github.constructor)({ auth: specsToken }) : null;
+
+            const prs = context.payload.pull_request
+              ? [context.payload.pull_request]
+              : (await github.paginate(github.rest.pulls.list, {
+                  ...context.repo, state: 'open', per_page: 100,
+                }));
+
+            let archived = null;
+            async function archivedIds() {
+              if (archived) return archived;
+              const { data } = await specs.rest.repos.getContent({
+                ...SPECS, path: 'openspec/changes/archive', ref: 'main',
+              });
+              archived = new Set(
+                data.filter((e) => e.type === 'dir')
+                    .map((e) => e.name.replace(/^\d{4}-\d{2}-\d{2}-/, '')),
+              );
+              return archived;
+            }
+
+            for (const pr of prs) {
+              const labels = (pr.labels || []).map((l) => l.name);
+              const m = /^\s*Spec change:\s*`?([a-z0-9][a-z0-9-]*)`?\s*$/im.exec(pr.body || '');
+              let state, description;
+              if (labels.includes('no-spec-change')) {
+                state = 'success'; description = 'Labelled no-spec-change';
+              } else if (!m) {
+                state = 'failure';
+                description = 'Name the agw-v2-specs change: add "Spec change: <change-id>"';
+              } else if (!specs) {
+                state = 'error'; description = 'SPECS_READ_TOKEN secret is missing';
+              } else {
+                const id = m[1];
+                const done = (await archivedIds()).has(id);
+                state = done ? 'success' : 'pending';
+                description = done
+                  ? `${id} is archived: implemented, ready to merge`
+                  : `Waiting for ${id} to be implemented and archived in agw-v2-specs`;
+              }
+              await github.rest.repos.createCommitStatus({
+                ...context.repo, sha: pr.head.sha, state, context: CONTEXT,
+                description: description.slice(0, 140),
+                target_url: m ? `https://github.com/AirGateway/agw-v2-specs/tree/main/openspec/changes` : undefined,
+              });
+              core.info(`#${pr.number}: ${state} - ${description}`);
+            }
