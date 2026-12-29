@@ -134,7 +134,8 @@ calls things, what it is allowed to do to them, and how an agent sees them.
 
 - The rule: **mint handles, pass through real-world identifiers.** Provider
   handles (offer, segment, passenger, seat, service refs) are never exposed
-  raw; PNRs, ticket numbers, and airline/airport codes are returned verbatim.
+  raw; PNRs and airline/airport codes are returned verbatim, and ticket numbers as 13
+  digits without a separator.
 - The **three kinds of id** — *issued* (`AGW` order ids), *derived*
   (`prefix + UUIDv5`, deterministic and recomputable), and *passed through*.
 - The **five-stage lifecycle** from provider values in the requester, through

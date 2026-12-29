@@ -145,7 +145,7 @@ The token set is **closed. These five are all of them.**
 | `destination` | IATA code of the **first bound's** arrival airport | whole template |
 | `travelerReference` | in a passenger block, the passenger's traveler reference; in a ticket block, the reference of the passenger the ticket was issued to | loop blocks only |
 | `number` | the 1-based position of the current iteration — the passenger's in a passenger block, the ticket's in a ticket block | loop blocks only |
-| `ticketNumber` | the ticket's number, verbatim as the order carries it | ticket block only |
+| `ticketNumber` | the ticket's number as the order carries it: 13 digits, no separator ([IDS.md](IDS.md)) | ticket block only |
 
 - Tokens are matched **case-insensitively** (`{o:Origin}` works).
 - **First bound, not final destination.** On a WAW→BUD→WAW round trip,
@@ -229,7 +229,8 @@ lists, whatever its type (electronic ticket or EMD), in the order the order list
 two consequences that are part of the contract, not accidents of an implementation:
 
 - **Fake tickets are skipped.** Some providers return a synthetic ticket number
-  derived from the PNR where no real document was issued (`fakeTicket: true`). A
+  derived from the PNR where no real document was issued (`fakeTicket: true`, type `PT`
+  or `PE`). A
   remark exports to the agency's back office, and a number no airline issued has no
   business there. `number` counts the real tickets only, contiguously from 1.
 - **Tickets exist only after issue.** A remark is rendered when the agent saves it,
