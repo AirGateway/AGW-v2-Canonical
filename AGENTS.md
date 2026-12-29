@@ -1,11 +1,11 @@
 # AGW-v2-Canonical — memory & compliance checkbook
 
 This repo is the **single source of truth**. If any code, doc, or skill contradicts
-these files, these files win. This memory distils the six specs into mechanically
+these files, these files win. This memory distils the seven specs into mechanically
 checkable rules and records how to audit the platform repos against them.
 
-Specs: `ORDER-STATE-MACHINE.md` · `PROPOSALS.md` · `PROFILES.md` · `IDS.md` ·
-`NAMING.md` · `PRESENTATION.md`. Read the spec, not this file, before changing
+Specs: `ORDER-STATE-MACHINE.md` · `PROPOSALS.md` · `PROFILES.md` ·
+`REMARKS.md` · `IDS.md` · `NAMING.md` · `PRESENTATION.md`. Read the spec, not this file, before changing
 behaviour. Behaviour + spec changes land in the **same PR, spec first**.
 
 ## Repos under audit
@@ -47,25 +47,37 @@ behaviour. Behaviour + spec changes land in the **same PR, spec first**.
 - [ ] Exactly **6 option statuses**: `Offered`, `Approved`, `Rejected`,
       `RejectionFailed`, `Withdrawn`, `Expired`. Never written to `proposal.status`.
 - [ ] Transitions match the normative table; anything else is `409`.
-      Notably absent: `Sent`→`Open`/`New`, `Pending`→`Expired`, anything out of terminal.
+      Notably absent: `Sent`→`New`, `Sent`→`Open` by withdrawing options,
+      `Pending`→`Expired`, anything out of terminal. `Sent`→`Open` exists only through
+      `proposalRequestChanges` or a rejection that leaves no live option.
 - [ ] Independence: no order status change driven by a proposal; the **one**
       exception is an `Approved` option's order reaching `Issued` → proposal
-      `Pending`→`Confirmed`, same transaction, `ProposalConfirmed` against `System`
-      with `details.trigger: "OrderIssued"`.
+      `Pending`→`Confirmed`, same transaction, `ProposalConfirmed` against **the actor
+      who approved the option** (never `System` or `Task`) with
+      `details.trigger: "OrderIssued"`.
 - [ ] Guards: send needs ≥1 `Offered`; resend blocked while anything `Approved`;
-      confirm needs ≥1 `Approved`; agency-side approve/cancel require a comment;
+      confirm needs ≥1 `Approved`; send needs the main contact's email (422);
+      agency-side approve/reject/cancel require a comment, and request-changes requires
+      one from either side;
       cancel allowed from any live status by either side; cancel moves **all**
-      non-terminal options (incl. `Approved`) to `Expired`; ≤3 offered options;
-      attach requires order `Pending`, same agency, not already backing an option.
+      non-terminal options (incl. `Approved`) to `Expired`; **no maximum number of
+      options**; attaching an order option requires order `Pending`, same agency, not
+      already backing an option.
+- [ ] Service fee: an option's own fee (0 included) wins, else the proposal's default,
+      else none; the default is followed live.
 - [ ] Foreign traveller/agency scoping → **404, never 403**.
 - [ ] History is append-only, PascalCase past-tense actions (`ProposalRaised`,
       `AgentAssigned`, `OptionOffered`, `OptionWithdrawn`, `ProposalSent`,
-      `ChangesRequested`, `OptionApproved`, `ProposalCancelled`,
-      `ProposalConfirmed`, `ProposalExpired`, `ExpiryChanged`, `NoteAdded`,
+      `OptionRejected`, `ProposalReopened`, `OptionUnavailable`, `OptionAutoTicketed`,
+      `OptionAutoTicketFailed`, `ChangesRequested`, `OptionApproved`,
+      `ProposalCancelled`, `ProposalConfirmed`, `ProposalExpired`, `ExpiryChanged`,
+      `ServiceFeeChanged`, `NoteAdded`,
       `TravellerMessaged`, `AgencyMessaged`, `OptionCancelRequested`,
       `OptionCancelFailed`). No `updated_at` on entries; actor name stored as-of.
 - [ ] Two trails: traveller sees everything except `NoteAdded`, `AgentAssigned`,
-      `OptionCancelRequested`, `OptionCancelFailed`, and `Admin` actions.
+      `OptionCancelRequested`, `OptionCancelFailed`, `ProposalReopened`,
+      `OptionUnavailable`, `OptionAutoTicketed`, `OptionAutoTicketFailed`,
+      `ServiceFeeChanged`, and `Admin` actions.
 - [ ] Activity feed: `proposalActivityList` / `proposalActivityAcknowledge` at
       `GET /v2/proposals/activity` / `POST /v2/proposals/activity/acknowledge`;
       no status filter; watermark is an **entry id, never a timestamp**, per
@@ -92,9 +104,10 @@ behaviour. Behaviour + spec changes land in the **same PR, spec first**.
 - [ ] FrequentFlyer is `airlineCode` + `number`, not an alliance (known gap: `alliance` still stored).
 - [ ] Validation responses: missing companyId 422, dup email 409, dup domain 409,
       delete-with-references 409 (RESTRICT), transition violations 409, unknown status 422.
-- [ ] Remark templates: sub-resource of the company
-      (`/v2/profiles/companies/{id}/remarks`), unpaged, `neededOnCreation` unique
-      (second = 409 `AGW_profile_remark_mandatory_taken`, never `AGW_profile_incomplete`);
+- [ ] Remark template: sub-resource of the company
+      (`/v2/profiles/companies/{id}/remarks`), **at most one per company** (a second create
+      = 409 `AGW_profile_remark_mandatory_taken`, never `AGW_profile_incomplete`), named
+      after the company; `neededOnCreation` and `neededOnIssuance` are independent flags;
       legacy `companies.remarks` array never read/written by new code.
 - [ ] `search` param is OR-across-fields; a single search box must NOT send
       `name`+`surname`+`email` together. `status` filter is comma-separated one key.
@@ -121,16 +134,17 @@ behaviour. Behaviour + spec changes land in the **same PR, spec first**.
 - [ ] Provider handles with diagnostic value appear as `externalOrderID`-style
       fields **alongside** the AGW id, never as the primary id.
 - [ ] Order id `AGW` prefix, issued hub-side by `CreateOrder`.
-- [ ] Known non-conformance (do not copy, do not "fix" silently): order-view
-      `seatID`/`serviceID` id space; `AirOrderCreate`/`AirOrderIssue` dropping
-      `seats`/`services`.
+- [ ] A catalogue seat or service (`seat-`, `service-`) and one held on an order
+      (`oseat-`, `oservice-`) are separate id spaces, never interchangeable.
+- [ ] A platform key takes a prefix, not a hash (`rmk-`); requests also accept the bare UUID.
+- [ ] Known non-conformance (do not copy): see that section of IDS.md.
 
 ### 5. Naming & namespaces (NAMING.md)
 
 - [ ] Namespaces: `/v2/air` (airline is party), `/v2/proposals`, `/v2/profiles`,
       `/v2/agency`. Test: "does an airline have to exist for this thing to exist?"
 - [ ] **No `airProposal*` / `/v2/air/proposals*`** anywhere new; container named
-      for the container. `airAgencyAgents` stays only as `deprecated: true`.
+      for the container. `/v2/air/proposals*` and `/v2/air/agency/agents` are gone.
 - [ ] `operationId` camelCase `<namespace><Resource><Verb>`, **verb last**
       (`proposalOptionOffer`, not `proposalOfferOption`); resource segment dropped
       when the namespace is the resource (`proposalRetrieve`); `summary` =
@@ -150,14 +164,23 @@ behaviour. Behaviour + spec changes land in the **same PR, spec first**.
 ### 6. Presentation (PRESENTATION.md)
 
 - [ ] Pair rule: id + one affordance. Order → link `/orders/:orderId`; proposal →
-      link `/proposals/:proposalId`; user → hover (email, per known gap); company →
+      link `/proposals/:proposalId`; user → **email** shown, AGW user id on hover; agency →
+      name as plain text on an order (tracked exception); company →
       name + link `/profiles/company/:companyId`; traveller → name + link
-      `/profiles/traveller?traveller=:travellerId`.
+      `/profiles/traveller/:travellerId` (the traveller's page).
 - [ ] Links are real anchors (`routerLink`/`href`), unconditional, ⌘-clickable;
       hovers also reach the accessible name; pairs identical across surfaces.
 - [ ] Cross-app links go through configured base URL — **never a hardcoded host**.
 - [ ] Missing id renders as absence (em dash), never `undefined`, never a dead anchor.
+- [ ] Out of scope of the pair rule: predictive pickers, and remarks (REMARKS.md only).
 - [ ] Front ends never prettify/derive an id; API returns the ids as named.
+
+### 7. Remarks (REMARKS.md)
+
+- [ ] Two kinds, `agencyRemarks` and `companyRemarks`, at most one of each per order.
+- [ ] A remark is the agency's own text: line breaks kept, nothing trimmed or rewritten.
+- [ ] Front ends resolve only the tokens REMARKS.md lists; anything else is a text input.
+- [ ] `POST /v2/air/orders/{id}/remarks` is a full replacement, never a partial.
 
 ## How to run a compliance check
 
@@ -172,37 +195,7 @@ behaviour. Behaviour + spec changes land in the **same PR, spec first**.
 4. A finding is fixed **spec-first**: if the code is right and the spec is stale,
    the spec PR lands before/with the code PR.
 
-## Recorded gaps baseline (re-verified by audit 2026-11-08 — specs are authoritative)
+## Recorded gaps
 
-Closed since the specs were last updated (the specs' Known-gaps tables are stale on
-these — fix spec-first): `airProposal*` rename has **landed** in agw-api-v2 (all 14
-ops under `/v2/proposals*`, no `AirProposal*` schemas; `airAgencyAgents` is gone,
-replaced by `agencyAgentList`); the **activity feed is built** in hub
-(`bookings.proposal_history_watermarks`, `/agw/proposals/activity{,/acknowledge}`,
-entry-id watermark, forward-only), in the agw-api-v2 spec, and in BookingPad (bell +
-feed on the proposals inbox); **BookingPad agent-side approve/cancel exist**
-(comment mandatory); **`companiesMockInterceptor` removed** (all mocks inactive in
-every build).
-
-Still open (expected, NOT new findings): no `proposalSend` / `proposalRequestChanges`
-anywhere (first offer sets `Sent` implicitly); approve takes one option, not a list;
-expiry sweep unwired (`ListExpired` has no caller, `ProposalExpired` never written);
-expired options' airline holds not released; `frequentFlyerNumbers[].alliance`;
-`travellerCode` uniqueness index; unpinned `gender`/`title`/`documentType` on the Air
-surface; user hover shows email (no name in hub); company/traveller shown by name not
-id; order-view `seatID`/`serviceID`; create/issue drop seats/services;
-`bp-traveler-app` has no BookingPad links and `agw-bp-app-v2` is a scaffold — the
-mobile layer of PRESENTATION.md is unbuilt.
-
-Audit findings needing a spec-first decision (2026-11-08): hub declares an extra
-history action **`OptionRejected`** (domain/proposal.go) beyond the canonical 16,
-while canonical **`ChangesRequested`** is undeclared; agw-api-v2 spec
-`airOrderRemarksRetrieve`/`airOrderRemarks` break the summary= PascalCase(operationId)
-and verb-last rules; `/v2/air/agency/remark_templates` (`airAgencyRemarkTemplates`)
-and `/v2/air/agency/presets` (`airAgencyPresets`) remain under `air` though they are
-agency configuration; BookingPad ships `/profiles/traveller/:travellerId` (a page)
-while PRESENTATION.md still says `?traveller=` query on the roster; BookingPad's
-orders dashboard shows no orderID anchor (row `(click)` + bare PNR) citing a
-"tracked exception" PRESENTATION.md does not record; hub enforces **at most one**
-remark template per company while PROFILES.md specifies a list with a unique
-`neededOnCreation` flag.
+Not listed here, so that this file cannot go stale: each spec's **Known gaps** or
+**Known non-conformance** section is the current list. Read it before reporting a finding.
