@@ -22,13 +22,37 @@ traveller needs it verbatim: the airline record locator (PNR), ticket and EMD
 numbers, airline and airport codes, currency codes, fare basis codes, RFIC/subcodes.
 These are data, not handles. Never mint them.
 
+**A ticket number has one written form.** It is still the airline's number, but airlines
+write it in several ways (`712-0000219487`, `030 2400030377`, with a check digit at the
+end). The platform stores and returns the standard BSP form: 13 digits, the 3-digit
+airline code followed by the 10-digit document number, with no separator. A 14th digit is
+dropped only when it is the number's check digit. A value that cannot be brought to that
+form is kept as the airline sent it, never cut or invented.
+
+**A ticket's type is one of a closed list**, whatever code the airline uses:
+
+| `typeCode` | `typeCodeDefinition` |
+|---|---|
+| `T` | Ticket |
+| `J` | EMD-A (Associated) |
+| `Y` | EMD-S (Standalone) |
+| `C` | Conjunction |
+| `PT` | Pseudo ticket |
+| `PE` | Pseudo EMD-A (Associated) |
+| `OTHER` | Other |
+
+`PT` and `PE` are the documents the platform numbers itself for a ticketless airline, and
+are used if and only if `fakeTicket` is true. They follow the same 13-digit form, so
+nothing may tell a pseudo ticket from an airline's by the shape of its number. The type
+exactly as the airline sent it is kept for admins and never returned by the API.
+
 ## Three kinds of id
 
 | Kind | How it is produced | Examples |
 |---|---|---|
 | **Issued** | We generate it; it is the row's primary identity and is stable forever | order `AgwId` (`AGW` prefix, generated hub-side by `CreateOrder`); a document's own `file-` id, written by the pipeline that attached it; an airline notification's `notificationID`, the id of the row the OrderChangeNotif callback stored; a remark template's `rmk-` id, its own `public.remarks` key with the prefix in front (`AGWRemarkID`) |
 | **Derived** | `prefix + UUIDv5(namespaceFor(prefix), seed)` — deterministic, recomputable, needs no storage of its own | `offer-`, `bound-`, `seg-`, `pax-`, `seat-`, `service-`, `ssr-`, `oseat-`, `oservice-`, `file-` (`adapters/agwid.go`) |
-| **Passed through** | Returned verbatim | PNR / booking reference, ticket numbers, coupons, airline & airport codes |
+| **Passed through** | Returned verbatim; a ticket number in its one written form (above) | PNR / booking reference, ticket and EMD numbers, coupons, airline & airport codes |
 
 When a provider handle has genuine diagnostic value to the client, expose it under an
 explicitly external name **alongside** the AGW id — never as the primary id. The

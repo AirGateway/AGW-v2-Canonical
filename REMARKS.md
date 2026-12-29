@@ -153,8 +153,7 @@ BookingPad v1 gave them, so a v1 template works unchanged.
 | `number` | the 1-based position of the current iteration — the passenger's in a passenger block, the ticket's in a ticket block | loop blocks only |
 | `psg-index` | the passenger's 1-based position, zero-padded to three digits (`001`) — in a ticket block, the ticketed passenger's | loop blocks only |
 | `psg-sales-price` | the passenger's base fare plus taxes, two decimals, no currency (`412.35`) — in a ticket block, the ticketed passenger's | loop blocks only |
-| `ticketNumber` | the ticket's number, verbatim as the order carries it — whatever format the airline returned | ticket block only |
-| `ticket-full-number` | the complete ticket number in one fixed format, `AAA-SSSSSSSSSS` (`057-1438027556`): `airlineCodeTicket`, a dash, `ticketSerialNumber` | ticket block only |
+| `ticketNumber` | the ticket's number as the order carries it: 13 digits, no separator ([IDS.md](IDS.md)) | ticket block only |
 | `airlineCodeTicket` | the first three digits of the ticket number — the airline's accounting code — separators ignored | ticket block only |
 | `ticketSerialNumber` | the digits after those three, separators ignored | ticket block only |
 
@@ -257,7 +256,8 @@ lists, whatever its type (electronic ticket or EMD), in the order the order list
 two consequences that are part of the contract, not accidents of an implementation:
 
 - **Fake tickets are skipped.** Some providers return a synthetic ticket number
-  derived from the PNR where no real document was issued (`fakeTicket: true`). A
+  derived from the PNR where no real document was issued (`fakeTicket: true`, type `PT`
+  or `PE`). A
   remark exports to the agency's back office, and a number no airline issued has no
   business there. `number` counts the real tickets only, contiguously from 1.
 - **Tickets exist only after issue.** A remark is rendered when the agent saves it,
