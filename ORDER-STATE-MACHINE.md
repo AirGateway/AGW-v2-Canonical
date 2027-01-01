@@ -669,7 +669,7 @@ charged: its amount is unknown, not zero.
 | (new) | `Confirmed` | any create or add workflow, for an item the fare or bundle includes |
 | `Pending` | `ReadyToBePaid` / `Confirmed` | `airOrderRetrieve` (the airline accepted it) |
 | `Pending` | `Paid` | `airOrderRetrieve` (accepted and paid since the order was last read: both steps in one answer) |
-| `ReadyToBePaid` | `Paid` | `AirOrderIssue`, on a hold or paying pending items |
+| `ReadyToBePaid` | `Paid` | `AirOrderIssue`, on a hold or paying pending items; `airOrderRetrieve` (paid outside the platform) |
 | `ReadyToBePaid` | `Pending` | `airOrderRetrieve` (the airline withdrew its acceptance) |
 | any | (off the order) | `AirOrderRemoveSeats`, `AirOrderRemoveServices`, `AirOrderRebook`, `AirOrderRebookAndIssue`, `airOrderRetrieve` (cancelled, refused or no longer held) |
 
