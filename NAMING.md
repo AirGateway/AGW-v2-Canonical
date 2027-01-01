@@ -69,7 +69,7 @@ Proposals were the outlier. They now live under `/v2/proposals`, and the `/v2/ai
   → `profileTravellerList`. `/v2/agency/agents` → `agencyAgentList`. `/v2/proposals/{id}`
   → `proposalRetrieve`.
 - **The resource segment is omitted when the namespace *is* the resource.**
-  `/v2/proposals/{id}/accept` → `proposalAccept`, not `proposalProposalAccept`.
+  `/v2/proposals/{id}/approve` → `proposalApprove`, not `proposalProposalApprove`.
 - **A sub-resource takes its own segment, and the verb stays last.**
   `POST /v2/proposals/{id}/options` → `proposalOptionOffer`, **not**
   `proposalOfferOption`. The verb-last order is what keeps every operation on a resource
@@ -84,13 +84,13 @@ Proposals were the outlier. They now live under `/v2/proposals`, and the `/v2/ai
   sub-resource is also why a static segment may sit where an id could: ids are prefixed
   (`PRP…`, see [IDS.md](IDS.md)), so `activity` can never be mistaken for one.
 - **Verbs are the CRUD set where the operation is CRUD** — `Create`, `List`, `Retrieve`,
-  `Update`, `Delete` — and the domain's own word where it is not: `Accept`, `Decline`,
+  `Update`, `Delete` — and the domain's own word where it is not: `Approve`, `Cancel`,
   `Assign`, `Confirm`, `Withdraw`, `Discard`, `Acknowledge`.
 
 ## Schema naming
 
 - A component schema carries **the same prefix as the operation it serves**:
-  `proposalAccept` → `ProposalAcceptRequest` / `ProposalAcceptResponse`.
+  `proposalApprove` → `ProposalApproveRequest` / `ProposalApproveResponse`.
 - A schema carries the `Air` prefix **only when the payload is itself air content** —
   an offer, an order, a segment, a fare. `AirProposalResponse` was wrong because the
   proposal envelope is not air content, even though an option inside it points at an order
@@ -119,7 +119,8 @@ Renaming a public operation is a breaking change and is governed by where it has
   client for nobody.
 - **In production** — keep the old path with `deprecated: true`, a description naming the
   replacement **and the reason**, and the *same* response schema `$ref`s as its
-  replacement, so the two can never drift. `AirAgencyAgents` is the worked example.
+  replacement, so the two can never drift. `AirAgencyAgents` was kept this way
+  until it was removed.
 
 Either way the rename lands as **one PR per repository**, spec first, and the client
 deploys follow the API deploy in the same window.

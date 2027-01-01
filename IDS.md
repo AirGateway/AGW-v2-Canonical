@@ -50,7 +50,7 @@ exactly as the airline sent it is kept for admins and never returned by the API.
 
 | Kind | How it is produced | Examples |
 |---|---|---|
-| **Issued** | We generate it; it is the row's primary identity and is stable forever | order `AgwId` (`AGW` prefix, generated hub-side by `CreateOrder`); a document's own `file-` id, written by the pipeline that attached it; an airline notification's `notificationID`, the id of the row the OrderChangeNotif callback stored; a remark template's `rmk-` id, its own `public.remarks` key with the prefix in front (`AGWRemarkID`) |
+| **Issued** | We generate it; it is the row's primary identity and is stable forever | order `AgwId` (`AGW` prefix, generated hub-side by `CreateOrder`); a document's own `file-` id, written by the pipeline that attached it; an airline notification's `notificationID`, the id of the row the OrderChangeNotif callback stored; a remark template's `rmk-` id, its own `public.remarks` key with the prefix in front (`AGWRemarkID`); a proposal's `PRP-` id, a proposal option's `OPT-` id and a proposal history entry's `PRH-` id, each the prefix plus a random uppercase suffix, generated hub-side |
 | **Derived** | `prefix + UUIDv5(namespaceFor(prefix), seed)` — deterministic, recomputable, needs no storage of its own | `offer-`, `bound-`, `seg-`, `pax-`, `seat-`, `service-`, `ssr-`, `oseat-`, `oservice-`, `file-` (`adapters/agwid.go`) |
 | **Passed through** | Returned verbatim; a ticket number in its one written form (above) | PNR / booking reference, ticket and EMD numbers, coupons, airline & airport codes |
 
