@@ -459,7 +459,7 @@ Each trigger links to [its diagram](#diagrams--one-per-workflow).
 | [`airOrderRetrieve`](#airorderretrieve-reporting-blocked-or-unknown) (response unmappable) | detection | *any* → `Unknown` | `AirOrderUnknown` |
 | [`airOrderRetrieve`](#airorderretrieve-reporting-blocked-or-unknown) (block cleared / temporary error resolved) | detection | `Blocked` → *prior state* | `AirOrderUnblocked` |
 | [`airOrderRetrieve`](#airorderretrieve-reporting-blocked-or-unknown) (state mappable again / temporary error resolved) | detection | `Unknown` → *prior state* | `AirOrderRecovered` |
-| `airOrderRetrieve` (airline changed the itinerary) | detection | *any non-terminal — no status change* | `AirOrderChangedExternally` |
+| `airOrderRetrieve` (airline changed the itinerary, or the seats and services) | detection | *any non-terminal — no status change* | `AirOrderChangedExternally` |
 | `airOrderRetrieve` (no change detected) | detection | *none — state unchanged* | *none* |
 | [`AirOrderAddServices`](#airorderaddservices) | outbound | `Pending` / `Issued` → same state (servicing, no status change) | `AirOrderServicesAdded` |
 | [`AirOrderAddSeats`](#airorderaddseats) | outbound | `Pending` / `Issued` → same state (servicing, no status change) | `AirOrderSeatsAdded` |
@@ -487,13 +487,16 @@ Notes on the detection rows:
   a terminal state). The prior state MUST be preserved when entering either status.
 - **`AirOrderChangedExternally`** is the one detection row that drives **no
   transition at all**. The airline changed the *itinerary* — retimed, renumbered or
-  cancelled a flight — without changing the order's status, so none of the rows above
-  fire and this event is the entire record that it happened. It is emitted whenever the
-  retrieve's itinerary differs from the stored one, independently of the status rows,
+  cancelled a flight — or the *seats and services* the order holds, without changing the
+  order's status, so none of the rows above fire and this event is the entire record that
+  it happened. It is emitted whenever the retrieve's itinerary or items differ from the
+  stored ones, independently of the status rows,
   and only from a non-terminal state: a settled order's itinerary is history, not news.
-  The event carries the before/after diff of the affected segments.
+  The event carries the before/after diff of the affected segments, and each item that was
+  added, left the order or changed its [item status](#order-item-statuses), with its
+  passenger, its flight, its last status and the airline's reason when it gave one.
 - **A no-change `airOrderRetrieve` is a no-op.** When the retrieve confirms the
-  current state *and* the itinerary, no transition occurs and no event is emitted. The
+  current state, the itinerary *and* the items, no transition occurs and no event is emitted. The
   table row exists to make this explicit; it is the common case.
 
 ## `airOrderChangeNotif` — inbound callback
@@ -642,6 +645,48 @@ reason it shows no `pendingItems`: the seats and services added to it stay in th
 order's `seats` and `services`, without `paymentStatus: pending`, and are listed as
 pending only if the issue leaves them unpaid.
 
+## Order item statuses
+
+Every seat and service held on an order carries exactly one of **four** statuses, in the
+field `itemStatus` (`item_status` in Hub). They say where that one item stands. An item
+status never moves the order's status, and no workflow or event exists for it alone.
+
+| Item status | Meaning |
+|---|---|
+| `Pending` | Requested; the airline has not accepted it yet. |
+| `ReadyToBePaid` | Accepted and priced by the airline; payment is owed. |
+| `Paid` | Charged and paid. End state. |
+| `Confirmed` | Included in the fare or bundle; nothing to pay. End state. |
+
+A charged item never becomes `Confirmed`, and an included one never becomes
+`ReadyToBePaid` or `Paid`. An item sold separately that the airline states no price for is
+charged: its amount is unknown, not zero.
+
+| From | To | Set by |
+|---|---|---|
+| (new) | `Pending` / `ReadyToBePaid` | `AirOrderCreate`, `AirOrderAddSeats`, `AirOrderAddServices` (charged items) |
+| (new) | `Paid` | `AirOrderCreateAndIssue`, `AirOrderAddAndIssueSeats`, `AirOrderAddAndIssueServices` |
+| (new) | `Confirmed` | any create or add workflow, for an item the fare or bundle includes |
+| `Pending` | `ReadyToBePaid` / `Confirmed` | `airOrderRetrieve` (the airline accepted it) |
+| `Pending` | `Paid` | `airOrderRetrieve` (accepted and paid since the order was last read: both steps in one answer) |
+| `ReadyToBePaid` | `Paid` | `AirOrderIssue`, on a hold or paying pending items; `airOrderRetrieve` (paid outside the platform) |
+| `ReadyToBePaid` | `Pending` | `airOrderRetrieve` (the airline withdrew its acceptance) |
+| any | (off the order) | `AirOrderRemoveSeats`, `AirOrderRemoveServices`, `AirOrderRebook`, `AirOrderRebookAndIssue`, `airOrderRetrieve` (cancelled, refused or no longer held) |
+
+Any other pair is invalid and must be rejected.
+
+- **A removed item has no status: it leaves the order**, also when the airline still lists
+  it as cancelled or refused. Its EMD stays among the order's documents. The order's
+  history is the only place that names it.
+- **An ended order keeps its items as last held.** When an order becomes `Cancelled`,
+  `Expired`, `Voided` or `Refunded`, its seats and services stay on it with their last item
+  status; the order's own status says they are no longer valid.
+- **On an `Issued` order every `ReadyToBePaid` item is in `pendingItems`.** The reverse does
+  not hold: an unpaid item the airline has not accepted yet may be listed there as `Pending`.
+- **The airline's codes are mapped in the API Requester**, per vendor or provider. A code
+  without a mapping leaves the stored item status as it is and is written to the order's
+  logs.
+
 ## `AirOrderSplit` — structural operation
 
 > Drawn in [§ `AirOrderSplit`](#airordersplit).
@@ -745,11 +790,11 @@ resolve.
 9. **A no-change `airOrderRetrieve` is a no-op — but "no change" means no *status*
    change.** When the retrieve confirms the order's current state, it drives no
    transition. It still emits `AirOrderChangedExternally` if the airline changed the
-   **itinerary** while leaving the status alone, which is what a retiming or a
-   renumbering looks like: the order stays `Issued` and no detection row above fires,
+   **itinerary**, or the seats and services it holds, while leaving the status alone,
+   which is what a retiming, a renumbering or a refused seat looks like: the order stays `Issued` and no detection row above fires,
    so that event is the only record the change happened. It transitions nothing, like
    the servicing rows and `AirOrderChangeNotified`. A retrieve that confirms both the
-   status and the itinerary emits nothing at all, and is the common case.
+   status, the itinerary and the items emits nothing at all, and is the common case.
 
 ## API Requester — provider-specific layer
 

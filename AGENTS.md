@@ -25,6 +25,8 @@ behaviour. Behaviour + spec changes land in the **same PR, spec first**.
 - [ ] Exactly **12 stored order statuses**, PascalCase: `Pending`, `Issued`,
       `Cancelled`, `Expired`, `Voided`, `Refunded`, `AllFlown`, `SomeFlown`,
       `AllNoShow`, `PartFlown`, `Blocked`, `Unknown`. Any other stored value is a bug.
+- [ ] Exactly **4 order item statuses** on seats and services: `Pending`, `ReadyToBePaid`,
+      `Paid`, `Confirmed`. A removed item has none: it leaves the order.
 - [ ] Only transitions listed in the Workflows → Transitions → Events table are
       accepted; unlisted `(from, to)` pairs are rejected, not coerced.
 - [ ] `Blocked`/`Unknown` entry persists the **prior state** and recovery restores it.
