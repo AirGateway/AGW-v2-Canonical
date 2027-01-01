@@ -152,8 +152,8 @@ behaviour. Behaviour + spec changes land in the **same PR, spec first**.
 - [ ] Verbs: CRUD set (`Create`, `List`, `Retrieve`, `Update`, `Delete`) or the
       domain word (`Accept`, `Decline`, `Assign`, `Confirm`, `Withdraw`, `Discard`,
       `Acknowledge`).
-- [ ] Schemas carry the operation prefix (`proposalAccept` →
-      `ProposalAcceptRequest/Response`); `Air` prefix only for air payloads;
+- [ ] Schemas carry the operation prefix (`proposalApprove` →
+      `ProposalApproveRequest/Response`); `Air` prefix only for air payloads;
       shared domain types bare (`ProposalOption`, `ProposalStatus`, `Traveller`).
 - [ ] Go code is ogen-generated from the spec — never hand-named.
 - [ ] Hub uses the resource word only, no namespace prefix: `/agw/proposals`,
